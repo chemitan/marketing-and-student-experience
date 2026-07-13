@@ -10,7 +10,8 @@ import ProfileBase from '../../components/shared/ProfileBase';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '../../store/authStore';
 import { BRAND } from '../../theme';
-import { exportReportPDF, exportReportExcel, exportReportWord } from '../../utils/reportExport';
+// Loaded on demand (not statically) — jsPDF/xlsx/docx are ~1MB combined, and most
+// visits to this page never click Export.
 
 const AREAS = ['dormitories','classrooms','kitchen_canteen','toilets_bathrooms','sports_fields','science_lab','transport_bay','administration_block','medical_room','perimeter_fencing','other'];
 const RISK_LEVELS = ['low','medium','high','critical'];
@@ -525,10 +526,11 @@ export function SEReports() {
     ];
   }
 
-  function handleExport(format) {
+  async function handleExport(format) {
     if (!data) return;
     const heading = `SE Report — ${period}`;
     const sections = buildSections();
+    const { exportReportPDF, exportReportExcel, exportReportWord } = await import('../../utils/reportExport');
     if (format === 'pdf') exportReportPDF(`se-report-${period}.pdf`, heading, sections);
     else if (format === 'excel') exportReportExcel(`se-report-${period}.xlsx`, heading, sections);
     else if (format === 'word') exportReportWord(`se-report-${period}.docx`, heading, sections);

@@ -10,7 +10,8 @@ import ProfileBase from '../../components/shared/ProfileBase';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '../../store/authStore';
 import { BRAND } from '../../theme';
-import { exportReportPDF, exportReportExcel, exportReportWord } from '../../utils/reportExport';
+// Loaded on demand (not statically) — jsPDF/xlsx/docx are ~1MB combined, and most
+// visits to this page never click Export.
 
 // ── ANALYTICS ─────────────────────────────────────────────────
 export function Analytics() {
@@ -292,10 +293,11 @@ export function Reports() {
     ];
   }
 
-  function handleExport(format) {
+  async function handleExport(format) {
     if (!data) return;
     const heading = `Marketing Report — ${period}`;
     const sections = buildSections();
+    const { exportReportPDF, exportReportExcel, exportReportWord } = await import('../../utils/reportExport');
     if (format === 'pdf') exportReportPDF(`marketing-report-${period}.pdf`, heading, sections);
     else if (format === 'excel') exportReportExcel(`marketing-report-${period}.xlsx`, heading, sections);
     else if (format === 'word') exportReportWord(`marketing-report-${period}.docx`, heading, sections);

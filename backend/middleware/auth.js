@@ -10,6 +10,11 @@ const JWT_SECRET  = process.env.JWT_SECRET;
 const JWT_EXPIRES = process.env.JWT_EXPIRES || '12h';
 const DEFAULT_PASSWORD = process.env.DEFAULT_PASSWORD;
 const DOMAIN = '@silverleaf.co.tz';
+// bcryptjs (pure JS, required for Vercel's serverless runtime) is much slower than
+// native bcrypt per cost increment — 10 keeps hashing solidly secure while cutting
+// login latency roughly 4x versus 12. Existing hashes keep verifying regardless of
+// which cost created them, since bcrypt embeds it in the hash string itself.
+const BCRYPT_COST = 10;
 
 // Roles each global department head is allowed to create/edit/reset.
 // global_student_exp_head covers both Student Experience and Dispensary staff.
@@ -80,7 +85,11 @@ authRouter.post('/login', async (req, res) => {
     if (!valid)
       return res.status(401).json({ error: 'Invalid email or password.' });
 
-    await db.query('UPDATE users SET last_login = NOW() WHERE id = $1', [user.id]);
+    // Not on the response's critical path — last_login is an audit field, not
+    // something the client needs before proceeding. Fire-and-forget instead of
+    // adding a full extra DB round trip to every login.
+    db.query('UPDATE users SET last_login = NOW() WHERE id = $1', [user.id])
+      .catch(err => console.error('last_login update failed:', err.message));
 
     const token = jwt.sign(
       {
@@ -127,7 +136,7 @@ authRouter.patch('/change-password', authenticateSession, async (req, res) => {
     const valid = await bcrypt.compare(current_password, rows[0].password_hash);
     if (!valid) return res.status(401).json({ error: 'Current password is incorrect.' });
 
-    const hash = await bcrypt.hash(new_password, 12);
+    const hash = await bcrypt.hash(new_password, BCRYPT_COST);
     await db.query(
       'UPDATE users SET password_hash = $1, must_change_password = FALSE, updated_at = NOW() WHERE id = $2',
       [hash, req.user.id]
@@ -173,7 +182,7 @@ authRouter.patch('/reset-password/:userId',
       if (!allowedRoles.includes(targetRows[0].role))
         return res.status(403).json({ error: 'You can only reset passwords for staff in your own department.' });
 
-      const hash = await bcrypt.hash(DEFAULT_PASSWORD, 12);
+      const hash = await bcrypt.hash(DEFAULT_PASSWORD, BCRYPT_COST);
       const { rows } = await db.query(
         'UPDATE users SET password_hash = $1, must_change_password = TRUE, updated_at = NOW() WHERE id = $2 RETURNING id, name',
         [hash, req.params.userId]
@@ -185,4 +194,4 @@ authRouter.patch('/reset-password/:userId',
   }
 );
 
-module.exports = { authRouter, authenticateSession, requireRole, validateSilverleafEmail, DEFAULT_PASSWORD, MANAGED_ROLES };
+module.exports = { authRouter, authenticateSession, requireRole, validateSilverleafEmail, DEFAULT_PASSWORD, MANAGED_ROLES, BCRYPT_COST };

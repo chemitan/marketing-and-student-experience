@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const db = require('../db');
-const { authenticateSession, requireRole, validateSilverleafEmail, DEFAULT_PASSWORD, MANAGED_ROLES } = require('../middleware/auth');
+const { authenticateSession, requireRole, validateSilverleafEmail, DEFAULT_PASSWORD, MANAGED_ROLES, BCRYPT_COST } = require('../middleware/auth');
 
 router.use(authenticateSession);
 
@@ -94,7 +94,7 @@ router.post('/users', requireRole(...GLOBAL_HEADS), async (req, res) => {
     return res.status(403).json({ error: 'You can only create staff within your own department.' });
 
   try {
-    const hash = await bcrypt.hash(DEFAULT_PASSWORD, 12);
+    const hash = await bcrypt.hash(DEFAULT_PASSWORD, BCRYPT_COST);
     const additionalRolesArr = Array.isArray(additional_roles)
       ? additional_roles.filter(r => r && r !== role) : [];
 

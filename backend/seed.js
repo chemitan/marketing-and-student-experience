@@ -13,9 +13,9 @@
 require('dotenv').config();
 const bcrypt = require('bcryptjs');
 const db     = require('./db');
-const { DEFAULT_PASSWORD } = require('./middleware/auth');
+const { DEFAULT_PASSWORD, BCRYPT_COST } = require('./middleware/auth');
 
-const ROUNDS = 12;
+const ROUNDS = BCRYPT_COST;
 
 async function seed() {
   console.log('🌱 Seeding Silverleaf Academy database...');
