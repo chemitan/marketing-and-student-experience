@@ -3,6 +3,7 @@ const router  = express.Router();
 const db      = require('../db');
 const { authenticateSession, requireRole } = require('../middleware/auth');
 const { sendEmail, sendSMS }               = require('../middleware/notifications');
+const { broadcast } = require('../lib/realtime');
 
 router.use(authenticateSession);
 
@@ -309,12 +310,12 @@ router.post('/visits', requireRole(...NURSE_ROLES), async (req, res) => {
           });
         }
 
-        // Socket.IO real-time alert
-        req.io?.to(`campus-${campusId}`).emit('dispensary-emergency', {
+        // Real-time alert
+        broadcast(`campus-${campusId}`, 'dispensary-emergency', {
           studentName: `${student.first_name} ${student.last_name}`,
           complaint, campusId, visitId: visit.id,
         });
-        req.io?.to('global').emit('dispensary-emergency', {
+        broadcast('global', 'dispensary-emergency', {
           studentName: `${student.first_name} ${student.last_name}`,
           complaint, campusId, visitId: visit.id,
         });
@@ -330,7 +331,7 @@ router.post('/visits', requireRole(...NURSE_ROLES), async (req, res) => {
       [campusId]
     );
     if (lowStock.length) {
-      req.io?.to(`campus-${campusId}`).emit('low-stock-alert', { drugs: lowStock });
+      broadcast(`campus-${campusId}`, 'low-stock-alert', { drugs: lowStock });
     }
 
     res.json({ success: true, visit });

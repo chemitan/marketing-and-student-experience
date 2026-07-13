@@ -1,11 +1,12 @@
 const express = require('express');
 const router  = express.Router();
 const path    = require('path');
-const fs      = require('fs');
 const multer  = require('multer');
 const db      = require('../db');
 const { authenticateSession, requireRole } = require('../middleware/auth');
 const { sendEmail, sendSMS, sendWhatsApp }  = require('../middleware/notifications');
+const { broadcast } = require('../lib/realtime');
+const { BUCKETS, uploadFile, getSignedUrl } = require('../lib/storage');
 
 // Public — parent online form creates lead. Registered BEFORE the
 // authenticateSession middleware below so it stays reachable without a login token.
@@ -141,18 +142,8 @@ async function sendApplicationLink(lead) {
 }
 
 // ── Admission form document upload ────────────────────────────
-const admissionFormStorage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    const dir = path.join(process.env.UPLOAD_DIR || './uploads', 'marketing');
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    cb(null, dir);
-  },
-  filename: (req, file, cb) => {
-    cb(null, `admission-form-${Date.now()}${path.extname(file.originalname)}`);
-  },
-});
 const uploadAdmissionForm = multer({
-  storage: admissionFormStorage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const allowed = [
@@ -375,13 +366,17 @@ router.patch('/leads/:id/status', requireRole(...MARKETING_ROLES), async (req, r
 });
 
 // Current admission form document (singleton)
+// `file_url` stores the Supabase Storage object path, not a URL — signed URLs expire,
+// so a fresh one is generated here on every read.
 router.get('/admission-form', async (req, res) => {
   try {
     const { rows } = await db.query(
       `SELECT f.file_url, f.file_name, f.uploaded_at, u.name AS uploaded_by_name
        FROM admission_form_document f LEFT JOIN users u ON u.id = f.uploaded_by WHERE f.id = 1`
     );
-    res.json(rows[0] || null);
+    if (!rows.length) return res.json(null);
+    const signedUrl = await getSignedUrl(BUCKETS.admissionForms, rows[0].file_url);
+    res.json({ ...rows[0], file_url: signedUrl });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -392,16 +387,17 @@ router.post('/admission-form', requireRole(...MARKETING_ROLES), (req, res) => {
     if (err) return res.status(400).json({ error: err.message || 'Upload failed — only PDF/Word files up to 10MB are allowed.' });
     if (!req.file) return res.status(400).json({ error: 'Only PDF/Word files up to 10MB are allowed.' });
     try {
-      const baseUrl = process.env.API_URL || 'http://localhost:5000';
-      const fileUrl = `${baseUrl}/uploads/marketing/${req.file.filename}`;
+      const objectPath = `admission-form-${Date.now()}${path.extname(req.file.originalname)}`;
+      await uploadFile(BUCKETS.admissionForms, objectPath, req.file.buffer, req.file.mimetype);
       const { rows } = await db.query(
         `INSERT INTO admission_form_document (id, file_url, file_name, uploaded_by, uploaded_at)
          VALUES (1, $1, $2, $3, NOW())
          ON CONFLICT (id) DO UPDATE SET file_url = $1, file_name = $2, uploaded_by = $3, uploaded_at = NOW()
          RETURNING file_url, file_name, uploaded_at`,
-        [fileUrl, req.file.originalname, req.user.id]
+        [objectPath, req.file.originalname, req.user.id]
       );
-      res.json({ success: true, ...rows[0] });
+      const signedUrl = await getSignedUrl(BUCKETS.admissionForms, rows[0].file_url);
+      res.json({ success: true, ...rows[0], file_url: signedUrl });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -694,7 +690,7 @@ router.post('/payments', requireRole(...MARKETING_ROLES), async (req, res) => {
     }
 
     // Notify marketing team + Ed Admin handoff point
-    req.io?.to(req.scope.isGlobal ? 'global' : `campus-${campusId}`).emit('admission_paid', { leadId: lead_id, amount, campusId });
+    broadcast(req.scope.isGlobal ? 'global' : `campus-${campusId}`, 'admission_paid', { leadId: lead_id, amount, campusId });
 
     res.json({ success: true, payment: rows[0] });
   } catch (err) {

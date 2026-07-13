@@ -11,7 +11,7 @@
  */
 
 require('dotenv').config();
-const bcrypt = require('bcrypt');
+const bcrypt = require('bcryptjs');
 const db     = require('./db');
 const { DEFAULT_PASSWORD } = require('./middleware/auth');
 

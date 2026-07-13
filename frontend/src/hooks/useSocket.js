@@ -1,9 +1,11 @@
 import { useEffect, useRef } from 'react';
-import { io } from 'socket.io-client';
+import { supabase } from '../utils/supabaseClient';
 import { useAuthStore } from '../store/authStore';
 
-let socketInstance = null;
-
+// Same external interface as before (useSocket(handlers)) — internals now subscribe to
+// Supabase Realtime broadcast channels instead of a Socket.IO room. Topic names are
+// unchanged: `campus-${campusId}` for campus-scoped users, `global` for HQ/global-scope
+// users, plus `user-${id}` always (kept for parity — no event currently targets it).
 export function useSocket(handlers = {}) {
   const { user } = useAuthStore();
   const handlersRef = useRef(handlers);
@@ -12,31 +14,16 @@ export function useSocket(handlers = {}) {
   useEffect(() => {
     if (!user) return;
 
-    if (!socketInstance) {
-      socketInstance = io(import.meta.env.VITE_WS_URL || 'http://localhost:5000', {
-        transports: ['websocket'],
-        reconnection: true,
-        reconnectionDelay: 2000,
+    const topics = [`user-${user.id}`, user.campusId ? `campus-${user.campusId}` : 'global'];
+    const channels = topics.map(topic => {
+      const channel = supabase.channel(topic);
+      Object.keys(handlersRef.current).forEach(event => {
+        channel.on('broadcast', { event }, ({ payload }) => handlersRef.current[event]?.(payload));
       });
-    }
-
-    const socket = socketInstance;
-
-    socket.emit('join-user', user.id);
-    if (user.campusId) socket.emit('join-campus', user.campusId);
-    if (!user.campusId) socket.emit('join-global');
-
-    // Register all handlers
-    Object.entries(handlersRef.current).forEach(([event, fn]) => {
-      socket.on(event, fn);
+      channel.subscribe();
+      return channel;
     });
 
-    return () => {
-      Object.keys(handlersRef.current).forEach(event => {
-        socket.off(event);
-      });
-    };
+    return () => channels.forEach(channel => supabase.removeChannel(channel));
   }, [user]);
-
-  return socketInstance;
 }

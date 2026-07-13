@@ -13,13 +13,18 @@ Multi-campus school management system for Silverleaf Academy Tanzania (5 campuse
 │  Marketing   │  Student Experience  │    Dispensary     │
 │  Dashboard   │      Dashboard       │    Dashboard      │
 ├──────────────┴──────────────────────┴───────────────────┤
-│            React 18 + Vite + Recharts + Socket.IO       │
+│         React 18 + Vite + Recharts + Supabase Realtime  │
 ├─────────────────────────────────────────────────────────┤
-│         Node.js + Express + Socket.IO + node-cron       │
+│      Node.js + Express, deployed as a Vercel function   │
 ├─────────────────────────────────────────────────────────┤
-│         PostgreSQL 15 + PostGIS  (shared database)      │
+│   Supabase (Postgres + Realtime + Storage) + Vercel     │
+│                    Cron Jobs (scheduling)               │
 └─────────────────────────────────────────────────────────┘
 ```
+
+Deployed to **Vercel** (frontend as a static build, backend as a serverless function) with **Supabase** providing the database, real-time broadcast (replacing Socket.IO), and file storage (replacing local-disk uploads). Scheduled jobs (previously `node-cron`) run as Vercel Cron Jobs hitting dedicated `/api/cron/*` routes — see `vercel.json`.
+
+The `devops/` Docker Compose setup is legacy from before this migration — it depended on Socket.IO, `node-cron`, and local-disk uploads, all of which this codebase no longer uses, so that path is no longer maintained. Vercel + Supabase is the supported deployment target.
 
 **External integrations:**
 - Email: Nodemailer (SMTP)
@@ -85,7 +90,14 @@ silverleaf-v3/
 ├── sql/
 │   └── 001_migration.sql       ← Full schema, triggers, seed data
 ├── backend/
-│   ├── server.js               ← Express + Socket.IO + cron jobs
+│   ├── app.js                  ← Express app (routes, middleware) — no listen(), used by both entry points below
+│   ├── server.js               ← Local dev entry point (wraps app.js, npm run dev)
+│   ├── api/
+│   │   ├── index.js            ← Vercel entry point (wraps app.js as a serverless function)
+│   │   └── cron/               ← Vercel Cron targets (stale-leads, dead-leads, drug-expiry, form-reminders)
+│   ├── lib/
+│   │   ├── realtime.js         ← Supabase Realtime broadcast helper (replaces Socket.IO)
+│   │   └── storage.js          ← Supabase Storage upload/signed-URL helper (replaces local uploads)
 │   ├── db.js                   ← PostgreSQL connection pool
 │   ├── seed.js                 ← Seed default accounts
 │   ├── middleware/
@@ -105,7 +117,8 @@ silverleaf-v3/
         ├── index.css
         ├── store/authStore.js  ← Zustand persisted auth
         ├── utils/api.js        ← Axios with 401 redirect
-        ├── hooks/useSocket.js  ← Socket.IO real-time hook
+        ├── utils/supabaseClient.js ← Browser Supabase client (Realtime only)
+        ├── hooks/useSocket.js  ← Real-time hook (Supabase Realtime, same external interface as before)
         ├── components/shared/
         │   ├── Layout.jsx      ← Sidebar layout (module-aware)
         │   ├── UI.jsx          ← KpiCard, Badge, Modal, Table, etc.
@@ -126,10 +139,12 @@ silverleaf-v3/
 
 ## Quick Start — Local Development
 
+Local development uses the same Supabase project as production would (or your own separate dev project) — the backend requires `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` to even start (real-time broadcast and file storage both depend on it, not just the database), so there's no local-Postgres-only mode anymore.
+
 ### Prerequisites
 - Node.js ≥ 18
-- PostgreSQL 15 with PostGIS extension
 - npm
+- A Supabase project ([supabase.com](https://supabase.com) — free tier is fine for development)
 
 ### 1. Clone and install
 
@@ -144,26 +159,32 @@ cd backend && npm install
 cd ../frontend && npm install
 ```
 
-### 2. Create the database
+### 2. Set up the database
+
+Run the migrations against your Supabase project, in order, via the SQL Editor in the Supabase dashboard, or `psql` against its connection string:
 
 ```bash
-# Create a fresh PostgreSQL database
-createdb silverleaf_v3
-
-# Run migration (creates all tables + seeds campuses + drug categories)
-psql silverleaf_v3 -f sql/001_migration.sql
+psql "<your Supabase connection string>" -f sql/001_migration.sql
+psql "<your Supabase connection string>" -f sql/002_lead_form_reminders.sql
+psql "<your Supabase connection string>" -f sql/003_admission_form_document.sql
+psql "<your Supabase connection string>" -f sql/004_enrolment_tracking.sql
+psql "<your Supabase connection string>" -f sql/005_fix_enrolled_stage_view.sql
+psql "<your Supabase connection string>" -f sql/006_interview_and_dead_lead.sql
 ```
+
+Then create two **private** Storage buckets in the Supabase dashboard: `admission-forms` and `walkthrough-photos`.
 
 ### 3. Configure environment
 
 ```bash
 # Backend (server.js loads its .env from the backend/ working directory)
 cp backend/.env.example backend/.env
-# Edit backend/.env — fill in DATABASE_URL, SMTP, AT credentials, JWT_SECRET
+# Edit backend/.env — DATABASE_URL (Supabase pooler string, port 6543), SUPABASE_URL,
+# SUPABASE_SERVICE_ROLE_KEY, JWT_SECRET, DEFAULT_PASSWORD, SMTP/AT credentials, CRON_SECRET
 
 # Frontend
 cp frontend/.env.example frontend/.env
-# Edit frontend/.env — set VITE_API_URL and VITE_WS_URL
+# Edit frontend/.env — VITE_API_URL, VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY
 ```
 
 ### 4. Seed default accounts
@@ -191,7 +212,40 @@ Open http://localhost:3000 and log in with `marketing@silverleaf.co.tz` and the 
 
 ---
 
-## Production Deployment (Docker)
+## Production Deployment (Vercel + Supabase)
+
+### 1. Create the Supabase project
+
+- Create a project at [supabase.com](https://supabase.com).
+- Run the migrations against it, in order: `sql/001_migration.sql` through `sql/006_interview_and_dead_lead.sql` (Supabase dashboard → SQL Editor, or `psql` against the connection string).
+- Create two **private** Storage buckets: `admission-forms` and `walkthrough-photos`.
+- Note down, from Project Settings → API and → Database:
+  - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (API)
+  - The **transaction-mode pooler** connection string, port 6543 (Database → Connection pooling) — this becomes `DATABASE_URL`. Use the pooler, not the direct connection; serverless functions open many short-lived connections and only the pooler absorbs that safely.
+  - The anon/public key (API) — becomes `VITE_SUPABASE_ANON_KEY` for the frontend.
+
+### 2. Deploy two Vercel projects from this repo
+
+- **Backend** — root directory `backend/`. Vercel auto-detects `api/*.js` as serverless functions and reads `vercel.json` for cron schedules and routing rewrites.
+- **Frontend** — root directory `frontend/`. Zero-config static Vite build.
+
+### 3. Environment variables
+
+Backend project: `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `CRON_SECRET` (any random string), `JWT_SECRET`, `JWT_EXPIRES`, `DEFAULT_PASSWORD`, `SMTP_*`, `AT_*`, `FRONTEND_URL` (the deployed frontend's URL, for CORS), `NODE_ENV=production`.
+
+Frontend project: `VITE_API_URL` (the deployed backend's URL + `/api`), `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
+
+See `backend/.env.example` and `frontend/.env.example` for the full list with descriptions.
+
+### 4. Seed default accounts
+
+Run `node seed.js` once, locally, pointed at the Supabase `DATABASE_URL` (via a temporary local `.env`) — there's no shell access on Vercel to run it there directly.
+
+---
+
+## Production Deployment (Docker — legacy, unmaintained)
+
+This path predates the Vercel + Supabase migration above and depended on Socket.IO, `node-cron`, and local-disk uploads — none of which this codebase uses anymore. Kept for reference only; would need rework (re-adding an in-process scheduler, local file storage) to run correctly again.
 
 ### Prerequisites on server
 - Docker + Docker Compose v2
@@ -331,7 +385,9 @@ The `.github/workflows/deploy.yml` workflow:
 
 ---
 
-## Real-time Events (Socket.IO)
+## Real-time Events (Supabase Realtime)
+
+Broadcast via `backend/lib/realtime.js`, received in the frontend via `useSocket()` (`frontend/src/hooks/useSocket.js`), which subscribes to Supabase Realtime channels named the same as the old Socket.IO rooms (`campus-${id}` / `global`):
 
 | Event | Direction | Trigger |
 |-------|-----------|---------|
@@ -345,13 +401,16 @@ The `.github/workflows/deploy.yml` workflow:
 
 ---
 
-## Cron Jobs (auto-running in backend)
+## Scheduled Jobs (Vercel Cron)
 
-| Schedule | Job |
-|----------|-----|
-| `0 7 * * *` | Create follow-up tasks for stale leads (>7 days no movement) |
-| `0 7 * * *` | Mark Interested Leads dormant 90+ days as Dead Lead |
-| `0 6 * * *` | Check drug expiry — alert nurses for items ≤30 days |
+Configured in `backend/vercel.json`; each hits a protected `/api/cron/*` route (checks `Authorization: Bearer $CRON_SECRET`, which Vercel sends automatically):
+
+| Schedule | Route | Job |
+|----------|-------|-----|
+| `0 7 * * *` | `/api/cron/stale-leads` | Create follow-up tasks for stale leads (>7 days no movement) |
+| `0 7 * * *` | `/api/cron/dead-leads` | Mark Interested Leads dormant 90+ days as Dead Lead |
+| `0 6 * * *` | `/api/cron/drug-expiry` | Check drug expiry — alert nurses for items ≤30 days |
+| `0 8 * * *` | `/api/cron/form-reminders` | Admission-form reminder sequence (day 3 / day 7) |
 
 ---
 

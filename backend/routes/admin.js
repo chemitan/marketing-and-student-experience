@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const bcrypt = require('bcrypt');
+const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { authenticateSession, requireRole, validateSilverleafEmail, DEFAULT_PASSWORD, MANAGED_ROLES } = require('../middleware/auth');
 

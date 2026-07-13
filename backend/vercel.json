@@ -1,0 +1,18 @@
+{
+  "rewrites": [
+    { "source": "/api/health", "destination": "/api/index" },
+    { "source": "/api/apply", "destination": "/api/index" },
+    { "source": "/api/auth/:path*", "destination": "/api/index" },
+    { "source": "/api/admin/:path*", "destination": "/api/index" },
+    { "source": "/api/marketing/:path*", "destination": "/api/index" },
+    { "source": "/api/se/:path*", "destination": "/api/index" },
+    { "source": "/api/dispensary/:path*", "destination": "/api/index" },
+    { "source": "/api/webhooks/:path*", "destination": "/api/index" }
+  ],
+  "crons": [
+    { "path": "/api/cron/stale-leads", "schedule": "0 7 * * *" },
+    { "path": "/api/cron/dead-leads", "schedule": "0 7 * * *" },
+    { "path": "/api/cron/drug-expiry", "schedule": "0 6 * * *" },
+    { "path": "/api/cron/form-reminders", "schedule": "0 8 * * *" }
+  ]
+}

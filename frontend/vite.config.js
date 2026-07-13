@@ -21,7 +21,7 @@ export default defineConfig({
           vendor:   ['react', 'react-dom', 'react-router-dom'],
           charts:   ['recharts'],
           ui:       ['lucide-react'],
-          socket:   ['socket.io-client'],
+          supabase: ['@supabase/supabase-js'],
         },
       },
     },

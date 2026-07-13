@@ -3,27 +3,18 @@ const router  = express.Router();
 const db      = require('../db');
 const multer  = require('multer');
 const path    = require('path');
-const fs      = require('fs');
 const { authenticateSession, requireRole } = require('../middleware/auth');
 const { sendSMS, sendEmail }               = require('../middleware/notifications');
+const { broadcast } = require('../lib/realtime');
+const { BUCKETS, uploadFile, getSignedUrl } = require('../lib/storage');
 
 router.use(authenticateSession);
 
 const SE_ROLES     = ['global_student_exp_head', 'campus_student_exp_head'];
 const GLOBAL_SE    = ['global_student_exp_head'];
 
-// Photo upload
-const photoStorage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    const dir = path.join(process.env.UPLOAD_DIR || './uploads', 'se');
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    cb(null, dir);
-  },
-  filename: (req, file, cb) => {
-    cb(null, `se-${Date.now()}-${Math.random().toString(36).slice(2,8)}${path.extname(file.originalname)}`);
-  },
-});
-const upload = multer({ storage: photoStorage, limits: { fileSize: 5 * 1024 * 1024 } }).array('photos', 10);
+// Photo upload — buffered in memory, then pushed to Supabase Storage (no local disk on Vercel)
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } }).array('photos', 10);
 
 function scopeWhere(scope, alias = '') {
   const a = alias ? `${alias}.` : '';
@@ -237,13 +228,13 @@ router.post('/incidents', requireRole(...SE_ROLES), async (req, res) => {
       if (student.parent2_phone) sendSMS({ phone: student.parent2_phone, message: msg });
     }
 
-    // Socket.IO broadcast
-    req.io?.to(`campus-${campusId}`).emit('incident-alert', {
+    // Real-time broadcast
+    broadcast(`campus-${campusId}`, 'incident-alert', {
       id: incident.id, severity, incident_type, incident_location,
       studentName: `${student?.first_name} ${student?.last_name}`,
     });
     if (severity === 'critical') {
-      req.io?.to('global').emit('incident-alert', { ...incident, campusId });
+      broadcast('global', 'incident-alert', { ...incident, campusId });
     }
 
     res.json({ success: true, incident });
@@ -343,7 +334,7 @@ router.post('/walkthroughs', requireRole(...SE_ROLES), async (req, res) => {
     // Broadcast critical findings
     const hasCritical = (findings || []).some(f => f.risk_level === 'critical');
     if (hasCritical) {
-      req.io?.to('global').emit('critical-walkthrough', { campusId, walkthroughId: walkthrough.id });
+      broadcast('global', 'critical-walkthrough', { campusId, walkthroughId: walkthrough.id });
     }
 
     res.json({ success: true, walkthrough });
@@ -365,18 +356,22 @@ router.patch('/walkthroughs/findings/:findingId', requireRole(...SE_ROLES), asyn
   }
 });
 
-// Photo upload for walkthrough findings
+// Photo upload for walkthrough findings — `photo_urls` stores Supabase Storage object
+// paths, not URLs; signed URLs are generated fresh whenever findings are read back.
 router.post('/walkthroughs/findings/:findingId/photos', (req, res, next) => {
   upload(req, res, err => { if (err) return res.status(400).json({ error: err.message }); next(); });
 }, async (req, res) => {
   try {
-    const baseUrl = process.env.API_URL || 'http://localhost:5000';
-    const urls = req.files.map(f => `${baseUrl}/uploads/se/${f.filename}`);
+    const paths = await Promise.all(req.files.map(f => {
+      const objectPath = `se-${Date.now()}-${Math.random().toString(36).slice(2,8)}${path.extname(f.originalname)}`;
+      return uploadFile(BUCKETS.walkthroughPhotos, objectPath, f.buffer, f.mimetype);
+    }));
     const { rows } = await db.query(
       'UPDATE walkthrough_area_findings SET photo_urls = photo_urls || $1 WHERE id = $2 RETURNING photo_urls',
-      [urls, req.params.findingId]
+      [paths, req.params.findingId]
     );
-    res.json({ success: true, photos: rows[0].photo_urls });
+    const signedUrls = await Promise.all(rows[0].photo_urls.map(p => getSignedUrl(BUCKETS.walkthroughPhotos, p)));
+    res.json({ success: true, photos: signedUrls });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -436,7 +431,7 @@ router.post('/behaviour', requireRole(...SE_ROLES), async (req, res) => {
 
     // Notify global SE head on escalation
     if (escalated) {
-      req.io?.to('global').emit('behaviour-escalation', {
+      broadcast('global', 'behaviour-escalation', {
         studentId: student_id, campusId, recordId: rows[0].id,
       });
     }
