@@ -302,6 +302,41 @@ export function PeriodToggle({ value, onChange }) {
   );
 }
 
+// ── Export Menu (PDF / Word / Excel) ───────────────────────────
+export function ExportMenu({ onExport, disabled }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    function onClickOutside(e) { if (ref.current && !ref.current.contains(e.target)) setOpen(false); }
+    document.addEventListener('mousedown', onClickOutside);
+    return () => document.removeEventListener('mousedown', onClickOutside);
+  }, []);
+
+  return (
+    <div ref={ref} style={{ position: 'relative', display: 'inline-block' }}>
+      <Btn variant="secondary" disabled={disabled} onClick={() => setOpen(o => !o)}>Export ▾</Btn>
+      {open && (
+        <div style={{
+          position: 'absolute', right: 0, top: '110%', background: BRAND.white,
+          borderRadius: 8, boxShadow: '0 4px 16px rgba(0,0,0,0.15)', zIndex: 20,
+          minWidth: 130, overflow: 'hidden',
+        }}>
+          {[['pdf', 'PDF'], ['word', 'Word'], ['excel', 'Excel']].map(([fmt, label]) => (
+            <button key={fmt} onClick={() => { setOpen(false); onExport(fmt); }}
+              style={{ display: 'block', width: '100%', textAlign: 'left', padding: '10px 14px', border: 'none', background: 'none', cursor: 'pointer', fontSize: 13, color: BRAND.black }}
+              onMouseEnter={e => e.currentTarget.style.background = HEADER_BG}
+              onMouseLeave={e => e.currentTarget.style.background = 'none'}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Empty State ────────────────────────────────────────────────
 export function Empty({ icon: Icon, title, sub, action }) {
   return (

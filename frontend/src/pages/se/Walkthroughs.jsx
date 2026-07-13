@@ -5,11 +5,12 @@ import { Plus, Shield, AlertTriangle, FileText, UserPlus, BarChart2, ChevronLeft
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import api from '../../utils/api';
 import Layout from '../../components/shared/Layout';
-import { PageHeader, Btn, Badge, Modal, Field, Input, Select, Textarea, Table, Section, KpiCard, Spinner, PeriodToggle, Empty, StudentPicker, CampusField } from '../../components/shared/UI';
+import { PageHeader, Btn, Badge, Modal, Field, Input, Select, Textarea, Table, Section, KpiCard, Spinner, PeriodToggle, Empty, StudentPicker, CampusField, ExportMenu } from '../../components/shared/UI';
 import ProfileBase from '../../components/shared/ProfileBase';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '../../store/authStore';
 import { BRAND } from '../../theme';
+import { exportReportPDF, exportReportExcel, exportReportWord } from '../../utils/reportExport';
 
 const AREAS = ['dormitories','classrooms','kitchen_canteen','toilets_bathrooms','sports_fields','science_lab','transport_bay','administration_block','medical_room','perimeter_fencing','other'];
 const RISK_LEVELS = ['low','medium','high','critical'];
@@ -509,6 +510,30 @@ export function SEReports() {
     finally { setLoading(false); }
   }
 
+  function buildSections() {
+    return [
+      {
+        title: 'Incidents by Severity',
+        columns: ['Severity', 'Count'],
+        rows: (data.data?.incidents || []).map(i => [i.severity, i.count]),
+      },
+      {
+        title: 'Walkthrough Findings',
+        columns: ['Risk Level', 'Area', 'Status', 'Count'],
+        rows: (data.data?.walkthroughs || []).map(w => [w.risk_level, w.area?.replace(/_/g, ' '), w.status, w.count]),
+      },
+    ];
+  }
+
+  function handleExport(format) {
+    if (!data) return;
+    const heading = `SE Report — ${period}`;
+    const sections = buildSections();
+    if (format === 'pdf') exportReportPDF(`se-report-${period}.pdf`, heading, sections);
+    else if (format === 'excel') exportReportExcel(`se-report-${period}.xlsx`, heading, sections);
+    else if (format === 'word') exportReportWord(`se-report-${period}.docx`, heading, sections);
+  }
+
   return (
     <Layout module="se">
       <div style={{ display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:24 }}>
@@ -516,6 +541,7 @@ export function SEReports() {
         <div style={{ display:'flex',gap:10 }}>
           <PeriodToggle value={period} onChange={setPeriod}/>
           <Btn onClick={generate} disabled={loading}>{loading?'Loading…':'Generate'}</Btn>
+          {data && <ExportMenu onExport={handleExport} />}
         </div>
       </div>
       {data ? (

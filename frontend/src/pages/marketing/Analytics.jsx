@@ -1,15 +1,16 @@
 // Marketing Analytics, Calendar, Team, Reports, Profile
 
 import { useEffect, useState } from 'react';
-import { Plus, ChevronLeft, ChevronRight, UserPlus, BarChart2, Download } from 'lucide-react';
+import { Plus, ChevronLeft, ChevronRight, UserPlus, BarChart2 } from 'lucide-react';
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import api from '../../utils/api';
 import Layout from '../../components/shared/Layout';
-import { Section, PageHeader, PeriodToggle, Spinner, Modal, Field, Input, Select, Btn, Table, Badge } from '../../components/shared/UI';
+import { Section, PageHeader, PeriodToggle, Spinner, Modal, Field, Input, Select, Btn, Table, Badge, ExportMenu } from '../../components/shared/UI';
 import ProfileBase from '../../components/shared/ProfileBase';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '../../store/authStore';
 import { BRAND } from '../../theme';
+import { exportReportPDF, exportReportExcel, exportReportWord } from '../../utils/reportExport';
 
 // ── ANALYTICS ─────────────────────────────────────────────────
 export function Analytics() {
@@ -272,10 +273,32 @@ export function Reports() {
     finally { setLoading(false); }
   }
 
-  function exportJSON() {
+  function buildSections() {
+    return [
+      {
+        title: `Funnel Summary — ${period}`,
+        stats: (data.data?.funnel || []).map(f => ({ label: f.computed_stage?.replace(/_/g, ' '), value: f.count })),
+      },
+      {
+        title: 'Campaign Summary',
+        columns: ['Campaign', 'Type', 'Budget', 'Spent', 'Leads', 'Conversions'],
+        rows: (data.data?.campaigns || []).map(c => [
+          c.name, c.type,
+          `TZS ${parseInt(c.budget || 0).toLocaleString()}`,
+          `TZS ${parseInt(c.spent || 0).toLocaleString()}`,
+          c.leads_generated, c.conversions,
+        ]),
+      },
+    ];
+  }
+
+  function handleExport(format) {
     if (!data) return;
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `marketing-report-${period}.json`; a.click();
+    const heading = `Marketing Report — ${period}`;
+    const sections = buildSections();
+    if (format === 'pdf') exportReportPDF(`marketing-report-${period}.pdf`, heading, sections);
+    else if (format === 'excel') exportReportExcel(`marketing-report-${period}.xlsx`, heading, sections);
+    else if (format === 'word') exportReportWord(`marketing-report-${period}.docx`, heading, sections);
   }
 
   return (
@@ -285,7 +308,7 @@ export function Reports() {
         <div style={{ display: 'flex', gap: 10 }}>
           <PeriodToggle value={period} onChange={setPeriod}/>
           <Btn onClick={generate} disabled={loading}>{loading ? 'Loading…' : 'Generate'}</Btn>
-          {data && <Btn variant="secondary" onClick={exportJSON}><Download size={14}/>Export JSON</Btn>}
+          {data && <ExportMenu onExport={handleExport} />}
         </div>
       </div>
       {data ? (

@@ -5,12 +5,13 @@ import { Plus, Pill, AlertTriangle, CheckCircle, FileText, BarChart2, Activity }
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import api from '../../utils/api';
 import Layout from '../../components/shared/Layout';
-import { KpiCard, Section, PageHeader, Btn, Badge, Modal, Field, Input, Select, Textarea, Table, PeriodToggle, Spinner, Empty, StudentPicker } from '../../components/shared/UI';
+import { KpiCard, Section, PageHeader, Btn, Badge, Modal, Field, Input, Select, Textarea, Table, PeriodToggle, Spinner, Empty, StudentPicker, ExportMenu } from '../../components/shared/UI';
 import ProfileBase from '../../components/shared/ProfileBase';
 import { useSocket } from '../../hooks/useSocket';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '../../store/authStore';
 import { BRAND } from '../../theme';
+import { exportReportPDF, exportReportExcel, exportReportWord } from '../../utils/reportExport';
 
 // ── DISPENSARY DASHBOARD ──────────────────────────────────────
 export function DispensaryDashboard() {
@@ -499,6 +500,41 @@ export function DispensaryReports() {
     finally { setLoading(false); }
   }
 
+  function buildSections() {
+    const sections = [
+      {
+        title: 'Visit Types',
+        columns: ['Visit Type', 'Count', 'Emergency'],
+        rows: (data.data?.visits || []).map(v => [v.visit_type?.replace('_', ' '), v.count, v.is_emergency ? 'Yes' : 'No']),
+      },
+      {
+        title: 'Top Drugs Dispensed',
+        columns: ['Drug', 'Total Dispensed'],
+        rows: (data.data?.topDrugs || []).map(d => [d.drug_name, d.total_dispensed]),
+      },
+    ];
+    if (data.data?.referrals) {
+      sections.push({
+        title: 'Referral Summary',
+        stats: [
+          { label: 'Total', value: data.data.referrals.total },
+          { label: 'Returned', value: data.data.referrals.returned },
+          { label: 'Pending', value: data.data.referrals.pending },
+        ],
+      });
+    }
+    return sections;
+  }
+
+  function handleExport(format) {
+    if (!data) return;
+    const heading = `Dispensary Report — ${period}`;
+    const sections = buildSections();
+    if (format === 'pdf') exportReportPDF(`dispensary-report-${period}.pdf`, heading, sections);
+    else if (format === 'excel') exportReportExcel(`dispensary-report-${period}.xlsx`, heading, sections);
+    else if (format === 'word') exportReportWord(`dispensary-report-${period}.docx`, heading, sections);
+  }
+
   return (
     <Layout module="dispensary">
       <div style={{ display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:24 }}>
@@ -506,6 +542,7 @@ export function DispensaryReports() {
         <div style={{ display:'flex',gap:10 }}>
           <PeriodToggle value={period} onChange={setPeriod}/>
           <Btn onClick={generate} disabled={loading}>{loading?'Loading…':'Generate'}</Btn>
+          {data && <ExportMenu onExport={handleExport} />}
         </div>
       </div>
       {data ? (
