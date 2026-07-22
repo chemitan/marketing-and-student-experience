@@ -15,7 +15,7 @@ Started: 2026-07-22
 ## High
 
 - [x] **H1** `requireRole` on all module GET routes
-- [x] **H2** Campus scoping on ID-based mutations (leads, payments, inventory, tours, campaigns, interviews, SE findings, referrals, purchases)
+- [x] **H2** Campus scoping on ID mutations (leads, payments, inventory, tours, campaigns, interviews, SE findings, referrals, purchases, events, chronic flags, quotations)
 - [x] **H3** Run migrations `002`–`006` via `db:migrate`
 - [x] **H4** Cron secret fail-closed + safe CORS default
 
@@ -34,40 +34,20 @@ Started: 2026-07-22
 - [x] **O5** Fix dispensary global stats SQL (`FROM ... AND` bug)
 - [x] **O6** HTML-escape email interpolations
 - [x] **O7** API interceptor redirects on `MUST_CHANGE_PASSWORD`
+- [x] **O8** Rate-limit login (20 attempts / 15 min)
 
 ## Verification
 
-- [x] Smoke tests (`npm run test:security`)
-- [ ] Manual API smoke against a running server (needs your `DATABASE_URL` / Supabase)
+- [x] Smoke tests (`npm run test:security` — 11/11)
+- [x] Live API smoke against Supabase (health, webhooks, login, role gates, apply)
+- [ ] Browser UI smoke
+- [ ] Push branch + open PR (needs GitHub remote URL)
 
-## How to test locally
+## Login for local UI
 
-```bash
-# 1) Backend env
-cp backend/.env.example backend/.env
-# fill: DATABASE_URL, JWT_SECRET, DEFAULT_PASSWORD, FRONTEND_URL,
-#       WEBHOOK_SECRET, CRON_SECRET, SUPABASE_* 
-
-# 2) Migrate + seed
-cd backend && npm run db:migrate && npm run db:seed
-
-# 3) Run API
-npm run dev
-
-# 4) Frontend
-cd ../frontend && cp .env.example .env   # set VITE_API_URL
-npm install && npm run dev
-
-# 5) Login with seeded marketing@silverleaf.co.tz + DEFAULT_PASSWORD
-#    (you'll be forced to change password)
-```
-
-Quick checks without UI:
-```bash
-curl -s localhost:5000/api/health
-curl -s -X POST localhost:5000/api/webhooks/puffer -H 'Content-Type: application/json' -d '{}'
-# expect 401 or 503 without secret
-```
+- URL: http://127.0.0.1:3000
+- Email: `marketing@silverleaf.co.tz`
+- Password: `TestPass123!`
 
 ---
 
@@ -77,4 +57,7 @@ curl -s -X POST localhost:5000/api/webhooks/puffer -H 'Content-Type: application
 |--------|-------|
 | e57417f | C1–C4, H1–H4, M1–M3, O1–O5 |
 | 0f760aa | backend .env.example tracking |
-| _(next)_ | IDOR sweep, safe errors, HTML escape, more tests |
+| 387b41a | IDOR sweep, safe errors, HTML escape |
+| 02e34a5 | Supabase SSL + soft-fail service role |
+| f8cb4ef | frontend lockfile |
+| 14a2418 | login rate-limit + remaining IDOR |
