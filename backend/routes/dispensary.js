@@ -1,14 +1,17 @@
 const express = require('express');
 const router  = express.Router();
 const db      = require('../db');
-const { authenticateSession, requireRole } = require('../middleware/auth');
+const { authenticateSession, requireRole, requirePasswordChanged } = require('../middleware/auth');
 const { sendEmail, sendSMS }               = require('../middleware/notifications');
 const { broadcast } = require('../lib/realtime');
+const { sendServerError, escapeHtml, loadScopedRow, forbiddenOrNotFound, assertCampusAccess } = require('../lib/safe');
 
 router.use(authenticateSession);
+router.use(requirePasswordChanged);
 
 const NURSE_ROLES = ['nurse'];
 const ALL_DISP    = ['nurse', 'global_student_exp_head', 'campus_student_exp_head'];
+router.use(requireRole(...ALL_DISP));
 
 // ── DASHBOARD ─────────────────────────────────────────────────
 router.get('/dashboard', async (req, res) => {
@@ -85,7 +88,7 @@ router.get('/dashboard', async (req, res) => {
       topComplaints: topComplaints.rows,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -107,7 +110,7 @@ router.get('/students/search', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -134,7 +137,7 @@ router.get('/inventory', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -151,13 +154,19 @@ router.post('/inventory', requireRole(...NURSE_ROLES), async (req, res) => {
     );
     res.json({ success: true, drug: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
 router.patch('/inventory/:id', requireRole(...NURSE_ROLES), async (req, res) => {
   const { quantity, minimum_stock, expiry_date, storage_location } = req.body;
   try {
+    const { rows: existing } = await db.query('SELECT campus_id FROM drug_inventory WHERE id = $1', [req.params.id]);
+    if (!existing.length) return res.status(404).json({ error: 'Drug not found.' });
+    if (!req.scope.isGlobal && String(existing[0].campus_id) !== String(req.scope.campusId)) {
+      return res.status(403).json({ error: 'Drug is outside your campus scope.' });
+    }
+
     const { rows } = await db.query(
       `UPDATE drug_inventory SET
          quantity         = COALESCE($1, quantity),
@@ -170,7 +179,8 @@ router.patch('/inventory/:id', requireRole(...NURSE_ROLES), async (req, res) => 
     );
     res.json({ success: true, drug: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Patch inventory error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
@@ -190,7 +200,7 @@ router.get('/purchases', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -199,11 +209,15 @@ router.post('/purchases', requireRole(...NURSE_ROLES), async (req, res) => {
   const campusId = req.scope.campusId;
 
   try {
+    const drug = await loadScopedRow(db, 'drug_inventory', drug_id, req.scope);
+    const blocked = forbiddenOrNotFound(res, drug);
+    if (blocked) return blocked;
+
     const total = quantity_purchased * (unit_cost || 0);
     await db.query(
       `INSERT INTO drug_purchases (campus_id, drug_id, quantity_purchased, unit_cost, total_cost, supplier, received_by, invoice_number)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [campusId, drug_id, quantity_purchased, unit_cost || null, total, supplier, req.user.id, invoice_number]
+      [campusId || drug.campus_id, drug_id, quantity_purchased, unit_cost || null, total, supplier, req.user.id, invoice_number]
     );
     await db.query(
       'UPDATE drug_inventory SET quantity = quantity + $1, last_restocked = CURRENT_DATE, updated_at = NOW() WHERE id = $2',
@@ -211,7 +225,7 @@ router.post('/purchases', requireRole(...NURSE_ROLES), async (req, res) => {
     );
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -246,7 +260,7 @@ router.get('/visits', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -306,7 +320,7 @@ router.post('/visits', requireRole(...NURSE_ROLES), async (req, res) => {
           sendEmail({
             to: head.email,
             subject: `🚨 EMERGENCY: ${student.first_name} ${student.last_name} — Silverleaf`,
-            html: `<p><strong>EMERGENCY DISPENSARY VISIT</strong></p><p>Student: ${student.first_name} ${student.last_name} (${student.class_name})</p><p>Campus: ${student.campus_name}</p><p>Complaint: ${complaint}</p><p>Time: ${new Date().toLocaleString('en-GB')}</p>`,
+            html: `<p><strong>EMERGENCY DISPENSARY VISIT</strong></p><p>Student: ${escapeHtml(student.first_name)} ${escapeHtml(student.last_name)} (${escapeHtml(student.class_name)})</p><p>Campus: ${escapeHtml(student.campus_name)}</p><p>Complaint: ${escapeHtml(complaint)}</p><p>Time: ${escapeHtml(new Date().toLocaleString('en-GB'))}</p>`,
           });
         }
 
@@ -336,7 +350,7 @@ router.post('/visits', requireRole(...NURSE_ROLES), async (req, res) => {
 
     res.json({ success: true, visit });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -355,7 +369,7 @@ router.get('/referrals', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -374,20 +388,24 @@ router.post('/referrals', requireRole(...NURSE_ROLES), async (req, res) => {
     }
     res.json({ success: true, referral: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
 router.patch('/referrals/:id', requireRole(...NURSE_ROLES), async (req, res) => {
   const { outcome, outcome_date, status } = req.body;
   try {
+    const referral = await loadScopedRow(db, 'student_referrals', req.params.id, req.scope);
+    const blocked = forbiddenOrNotFound(res, referral);
+    if (blocked) return blocked;
+
     const { rows } = await db.query(
       'UPDATE student_referrals SET outcome=$1, outcome_date=$2, status=$3, updated_at=NOW() WHERE id=$4 RETURNING *',
       [outcome, outcome_date, status, req.params.id]
     );
     res.json({ success: true, referral: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -403,19 +421,23 @@ router.get('/chronic', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
 router.patch('/chronic/:id/acknowledge', requireRole(...ALL_DISP), async (req, res) => {
   try {
+    const flag = await loadScopedRow(db, 'chronic_visit_flags', req.params.id, req.scope);
+    const blocked = forbiddenOrNotFound(res, flag);
+    if (blocked) return blocked;
+
     await db.query(
       'UPDATE chronic_visit_flags SET acknowledged=TRUE, ack_by=$1, ack_at=NOW() WHERE id=$2',
       [req.user.id, req.params.id]
     );
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -438,7 +460,7 @@ router.get('/quotations', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -454,7 +476,7 @@ router.get('/quotations/:id', async (req, res) => {
     const items = (await db.query('SELECT * FROM drug_quotation_items WHERE quotation_id=$1 ORDER BY id', [req.params.id])).rows;
     res.json({ ...q, items });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -492,14 +514,14 @@ router.post('/quotations', requireRole(...NURSE_ROLES), async (req, res) => {
       sendEmail({
         to: head.email,
         subject: `Drug Quotation Awaiting Approval — ${campus?.name}`,
-        html: `<p>Dear ${head.name}, a drug quotation "<strong>${title}</strong>" from ${campus?.name} requires your approval. Total: TZS ${totalCost.toLocaleString()}. Please review in the system.</p>`,
+        html: `<p>Dear ${escapeHtml(head.name)}, a drug quotation "<strong>${escapeHtml(title)}</strong>" from ${escapeHtml(campus?.name)} requires your approval. Total: TZS ${escapeHtml(totalCost.toLocaleString())}. Please review in the system.</p>`,
       });
     }
 
     await db.query('UPDATE drug_quotations SET email_sent=TRUE WHERE id=$1', [quotation.id]);
     res.json({ success: true, quotation: { ...quotation, item_count: items.length } });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -509,7 +531,7 @@ router.get('/categories', async (req, res) => {
     const { rows } = await db.query('SELECT * FROM drug_categories ORDER BY name');
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -526,7 +548,7 @@ router.get('/stats', async (req, res) => {
       db.query(
         `SELECT DATE_TRUNC('week', visit_date) AS week,
                 COUNT(*) AS visits, COUNT(*) FILTER (WHERE is_emergency) AS emergencies
-         FROM dispensary_visits ${cw} AND visit_date >= NOW() - INTERVAL '${interval}'
+         FROM dispensary_visits ${cw ? `${cw} AND` : 'WHERE'} visit_date >= NOW() - INTERVAL '${interval}'
          GROUP BY 1 ORDER BY 1`,
         p
       ),
@@ -562,7 +584,7 @@ router.get('/stats', async (req, res) => {
       referrals:        refStats.rows[0],
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 

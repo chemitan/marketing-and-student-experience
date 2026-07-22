@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const db = require('../db');
 
 if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET environment variable is required.');
@@ -23,10 +24,32 @@ const MANAGED_ROLES = {
   global_student_exp_head: ['campus_student_exp_head', 'nurse'],
 };
 
+const ALL_ROLES = [
+  'global_marketing_head',
+  'campus_marketing_head',
+  'global_student_exp_head',
+  'campus_student_exp_head',
+  'nurse',
+];
+
+/** Only roles the acting head is allowed to manage; never elevate past that. */
+function sanitizeAdditionalRoles(actorRole, primaryRole, additionalRoles) {
+  if (!Array.isArray(additionalRoles)) return [];
+  const allowed = new Set(MANAGED_ROLES[actorRole] || []);
+  return [...new Set(
+    additionalRoles
+      .filter((r) => typeof r === 'string' && r && r !== primaryRole)
+      .filter((r) => allowed.has(r) && ALL_ROLES.includes(r))
+  )];
+}
+
 // ── Domain validator ────────────────────────────────────────
 function validateSilverleafEmail(email) {
   if (!email) return false;
-  return email.toLowerCase().endsWith(DOMAIN);
+  const normalized = email.toLowerCase().trim();
+  const at = normalized.lastIndexOf('@');
+  if (at <= 0) return false;
+  return normalized.slice(at) === DOMAIN;
 }
 
 // ── JWT middleware ───────────────────────────────────────────
@@ -49,6 +72,17 @@ function authenticateSession(req, res, next) {
   }
 }
 
+/** Block all authenticated routes until the temporary password is changed. */
+function requirePasswordChanged(req, res, next) {
+  if (req.user?.mustChangePassword) {
+    return res.status(403).json({
+      error: 'Password change required.',
+      code: 'MUST_CHANGE_PASSWORD',
+    });
+  }
+  next();
+}
+
 // ── Role guard factory ──────────────────────────────────────
 function requireRole(...roles) {
   return (req, res, next) => {
@@ -62,7 +96,15 @@ function requireRole(...roles) {
 // ── Auth router ─────────────────────────────────────────────
 const authRouter = express.Router();
 
-authRouter.post('/login', async (req, res) => {
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many login attempts. Please try again later.' },
+});
+
+authRouter.post('/login', loginLimiter, async (req, res) => {
   const { email, password } = req.body;
   if (!email || !password)
     return res.status(400).json({ error: 'Email and password are required.' });
@@ -93,14 +135,15 @@ authRouter.post('/login', async (req, res) => {
 
     const token = jwt.sign(
       {
-        id:              user.id,
-        name:            user.name,
-        email:           user.email,
-        role:            user.role,
-        additionalRoles: user.additional_roles || [],
-        campusId:        user.campus_id,
-        campusName:      user.campus_name,
-        department:      user.department,
+        id:                 user.id,
+        name:               user.name,
+        email:              user.email,
+        role:               user.role,
+        additionalRoles:    user.additional_roles || [],
+        campusId:           user.campus_id,
+        campusName:         user.campus_name,
+        department:         user.department,
+        mustChangePassword: !!user.must_change_password,
       },
       JWT_SECRET,
       { expiresIn: JWT_EXPIRES }
@@ -108,24 +151,27 @@ authRouter.post('/login', async (req, res) => {
 
     res.json({
       token,
-      mustChangePassword: user.must_change_password,
+      mustChangePassword: !!user.must_change_password,
       user: {
-        id:          user.id,
-        name:        user.name,
-        email:       user.email,
-        role:        user.role,
-        campusId:    user.campus_id,
-        campusName:  user.campus_name,
-        department:  user.department,
-        avatarUrl:   user.avatar_url,
+        id:                 user.id,
+        name:               user.name,
+        email:              user.email,
+        role:               user.role,
+        additionalRoles:    user.additional_roles || [],
+        campusId:           user.campus_id,
+        campusName:         user.campus_name,
+        department:         user.department,
+        avatarUrl:          user.avatar_url,
+        mustChangePassword: !!user.must_change_password,
       },
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Login error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
-// Change own password
+// Change own password (allowed even when mustChangePassword is true)
 authRouter.patch('/change-password', authenticateSession, async (req, res) => {
   const { current_password, new_password } = req.body;
   if (!new_password || new_password.length < 8)
@@ -143,12 +189,13 @@ authRouter.patch('/change-password', authenticateSession, async (req, res) => {
     );
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Change password error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
 // Change own email
-authRouter.patch('/change-email', authenticateSession, async (req, res) => {
+authRouter.patch('/change-email', authenticateSession, requirePasswordChanged, async (req, res) => {
   const { new_email, password } = req.body;
   if (!validateSilverleafEmail(new_email))
     return res.status(400).json({ error: `Email must end with ${DOMAIN}` });
@@ -165,7 +212,8 @@ authRouter.patch('/change-email', authenticateSession, async (req, res) => {
     res.json({ success: true });
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'Email already in use.' });
-    res.status(500).json({ error: err.message });
+    console.error('Change email error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
@@ -187,11 +235,28 @@ authRouter.patch('/reset-password/:userId',
         'UPDATE users SET password_hash = $1, must_change_password = TRUE, updated_at = NOW() WHERE id = $2 RETURNING id, name',
         [hash, req.params.userId]
       );
-      res.json({ success: true, user: rows[0], defaultPassword: DEFAULT_PASSWORD });
+      // Do not return DEFAULT_PASSWORD in the response — tell admins out-of-band.
+      res.json({
+        success: true,
+        user: rows[0],
+        message: 'Password reset. Share the configured temporary password with the user out of band.',
+      });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      console.error('Reset password error:', err.message);
+      res.status(500).json({ error: 'Internal server error.' });
     }
   }
 );
 
-module.exports = { authRouter, authenticateSession, requireRole, validateSilverleafEmail, DEFAULT_PASSWORD, MANAGED_ROLES, BCRYPT_COST };
+module.exports = {
+  authRouter,
+  authenticateSession,
+  requirePasswordChanged,
+  requireRole,
+  validateSilverleafEmail,
+  sanitizeAdditionalRoles,
+  DEFAULT_PASSWORD,
+  MANAGED_ROLES,
+  ALL_ROLES,
+  BCRYPT_COST,
+};

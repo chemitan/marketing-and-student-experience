@@ -12,6 +12,10 @@ api.interceptors.response.use(
     // just show the toast in Login.jsx, not force a full-page redirect that wipes it
     // out before it's visible. Only treat 401 as "session expired" for other calls.
     const isLoginRequest = err.config?.url?.includes('/auth/login');
+    if (err.response?.status === 403 && err.response?.data?.code === 'MUST_CHANGE_PASSWORD') {
+      window.location.href = '/change-password';
+      return Promise.reject(err);
+    }
     if (err.response?.status === 401 && !isLoginRequest) {
       localStorage.removeItem('silverleaf-auth');
       window.location.href = '/login';

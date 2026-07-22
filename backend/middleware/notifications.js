@@ -12,6 +12,10 @@ const transporter = nodemailer.createTransport({
 });
 
 async function sendEmail({ to, subject, html, from, attachments }) {
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
+    console.log(`📧 Email (dev — no SMTP credentials): ${to} ← ${subject}`);
+    return false;
+  }
   try {
     await transporter.sendMail({
       from: from || `"Silverleaf Academy" <${process.env.SMTP_USER}>`,
@@ -29,7 +33,7 @@ async function sendEmail({ to, subject, html, from, attachments }) {
 async function sendSMS({ phone, message }) {
   if (!process.env.AT_API_KEY || !process.env.AT_USERNAME) {
     console.log(`📱 SMS (dev — no AT credentials): ${phone} → ${message.slice(0, 50)}`);
-    return true;
+    return false;
   }
   try {
     const AfricasTalking = require('africastalking');
@@ -47,10 +51,12 @@ async function sendSMS({ phone, message }) {
 }
 
 // ── WhatsApp (Africa's Talking WhatsApp/Chat API) ──────────────
-async function sendWhatsApp({ phone, message }) {
+// If WA is not configured, optionally fall back to SMS via fallbackPhone.
+async function sendWhatsApp({ phone, message, fallbackPhone }) {
   if (!process.env.AT_API_KEY || !process.env.AT_WA_NUMBER) {
     console.log(`💬 WhatsApp (dev — no AT_API_KEY/AT_WA_NUMBER): ${phone} → ${message.slice(0, 50)}`);
-    return true;
+    if (fallbackPhone) return sendSMS({ phone: fallbackPhone, message });
+    return false;
   }
   try {
     const axios = require('axios');
@@ -66,6 +72,7 @@ async function sendWhatsApp({ phone, message }) {
     return true;
   } catch (err) {
     console.error('WhatsApp error:', err.response?.data || err.message);
+    if (fallbackPhone) return sendSMS({ phone: fallbackPhone, message });
     return false;
   }
 }

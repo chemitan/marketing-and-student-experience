@@ -6,12 +6,17 @@ const { Pool } = require('pg');
 // not the direct connection) and keep this pool small; the pooler absorbs the real
 // concurrency upstream. Locally (Docker Postgres, one long-running process) a small
 // max is still fine since there's only ever one pool.
+const connectionString = process.env.DATABASE_URL || '';
+const needsSsl =
+  process.env.NODE_ENV === 'production' ||
+  /supabase\.co|pooler\.supabase/i.test(connectionString);
+
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
+  connectionString,
+  ssl: needsSsl ? { rejectUnauthorized: false } : false,
   max: process.env.NODE_ENV === 'production' ? 3 : 20,
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 2000,
+  connectionTimeoutMillis: 10000,
 });
 
 pool.on('error', (err) => {

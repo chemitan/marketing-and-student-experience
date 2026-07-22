@@ -8,11 +8,21 @@
 const { createClient } = require('@supabase/supabase-js');
 
 if (!process.env.SUPABASE_URL) throw new Error('SUPABASE_URL environment variable is required.');
-if (!process.env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('SUPABASE_SERVICE_ROLE_KEY environment variable is required.');
 
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+const hasServiceRole = !!process.env.SUPABASE_SERVICE_ROLE_KEY;
+if (!hasServiceRole) {
+  console.warn('SUPABASE_SERVICE_ROLE_KEY is not set — realtime/storage calls will no-op until configured.');
+}
+
+const supabase = hasServiceRole
+  ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
+  : null;
 
 async function broadcast(topic, event, payload) {
+  if (!supabase) {
+    console.log(`Realtime (dev — no service role): ${topic}/${event}`);
+    return;
+  }
   try {
     const channel = supabase.channel(topic);
     await channel.send({ type: 'broadcast', event, payload });

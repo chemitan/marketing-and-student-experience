@@ -1,11 +1,10 @@
 // Vercel Cron target — was previously an in-process node-cron job in server.js.
 // Nightly: auto-create follow-up tasks for stale leads (> 7 days no movement)
 const db = require('../../db');
+const { assertCronAuthorized } = require('../../middleware/cronAuth');
 
 module.exports = async (req, res) => {
-  if (req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
-    return res.status(401).json({ error: 'Unauthorized.' });
-  }
+  if (!assertCronAuthorized(req, res)) return;
 
   try {
     const { rows: staleLeads } = await db.query(`
@@ -28,6 +27,7 @@ module.exports = async (req, res) => {
     }
     res.json({ success: true, tasksCreated: staleLeads.length });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('stale-leads cron error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 };

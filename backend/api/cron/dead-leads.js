@@ -3,11 +3,10 @@
 // interventions from the stale-leads job. Sticky — the update_lead_stage() trigger
 // guard won't clobber it if some later action touches an unrelated milestone table.
 const db = require('../../db');
+const { assertCronAuthorized } = require('../../middleware/cronAuth');
 
 module.exports = async (req, res) => {
-  if (req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
-    return res.status(401).json({ error: 'Unauthorized.' });
-  }
+  if (!assertCronAuthorized(req, res)) return;
 
   try {
     const { rows } = await db.query(`
@@ -20,6 +19,7 @@ module.exports = async (req, res) => {
     `);
     res.json({ success: true, markedDead: rows.length });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('dead-leads cron error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 };

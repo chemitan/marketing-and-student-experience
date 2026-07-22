@@ -3,15 +3,18 @@ const router  = express.Router();
 const db      = require('../db');
 const multer  = require('multer');
 const path    = require('path');
-const { authenticateSession, requireRole } = require('../middleware/auth');
+const { authenticateSession, requireRole, requirePasswordChanged } = require('../middleware/auth');
 const { sendSMS, sendEmail }               = require('../middleware/notifications');
 const { broadcast } = require('../lib/realtime');
 const { BUCKETS, uploadFile, getSignedUrl } = require('../lib/storage');
+const { sendServerError, escapeHtml, loadScopedRow, forbiddenOrNotFound, assertCampusAccess } = require('../lib/safe');
 
 router.use(authenticateSession);
+router.use(requirePasswordChanged);
 
 const SE_ROLES     = ['global_student_exp_head', 'campus_student_exp_head'];
 const GLOBAL_SE    = ['global_student_exp_head'];
+router.use(requireRole(...SE_ROLES));
 
 // Photo upload — buffered in memory, then pushed to Supabase Storage (no local disk on Vercel)
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } }).array('photos', 10);
@@ -127,7 +130,7 @@ router.get('/dashboard', async (req, res) => {
       campusBreakdown:     campusBreakdown.rows,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -149,7 +152,7 @@ router.get('/students/search', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -185,7 +188,7 @@ router.get('/incidents', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -239,13 +242,17 @@ router.post('/incidents', requireRole(...SE_ROLES), async (req, res) => {
 
     res.json({ success: true, incident });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
 router.patch('/incidents/:id', requireRole(...SE_ROLES), async (req, res) => {
   const { status, action_taken, follow_up_date, parent_notified } = req.body;
   try {
+    const incident = await loadScopedRow(db, 'student_incidents', req.params.id, req.scope);
+    const blocked = forbiddenOrNotFound(res, incident);
+    if (blocked) return blocked;
+
     const { rows } = await db.query(
       `UPDATE student_incidents SET
          status=$1, action_taken=COALESCE($2,action_taken),
@@ -257,7 +264,7 @@ router.patch('/incidents/:id', requireRole(...SE_ROLES), async (req, res) => {
     );
     res.json({ success: true, incident: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -281,7 +288,7 @@ router.get('/walkthroughs', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -294,6 +301,8 @@ router.get('/walkthroughs/:id', async (req, res) => {
       [req.params.id]
     )).rows[0];
     if (!walkthrough) return res.status(404).json({ error: 'Not found.' });
+    if (!assertCampusAccess(req.scope, walkthrough.campus_id))
+      return res.status(403).json({ error: 'Outside your campus scope.' });
 
     const findings = (await db.query(
       'SELECT * FROM walkthrough_area_findings WHERE walkthrough_id = $1 ORDER BY risk_level DESC',
@@ -302,7 +311,7 @@ router.get('/walkthroughs/:id', async (req, res) => {
 
     res.json({ ...walkthrough, findings });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -339,29 +348,51 @@ router.post('/walkthroughs', requireRole(...SE_ROLES), async (req, res) => {
 
     res.json({ success: true, walkthrough });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
 router.patch('/walkthroughs/findings/:findingId', requireRole(...SE_ROLES), async (req, res) => {
   const { status, corrective_action } = req.body;
   try {
+    const { rows: existing } = await db.query(
+      `SELECT f.id, w.campus_id
+       FROM walkthrough_area_findings f
+       JOIN safety_walkthroughs w ON w.id = f.walkthrough_id
+       WHERE f.id = $1`,
+      [req.params.findingId]
+    );
+    if (!existing.length) return res.status(404).json({ error: 'Not found.' });
+    if (!assertCampusAccess(req.scope, existing[0].campus_id))
+      return res.status(403).json({ error: 'Outside your campus scope.' });
+
     const { rows } = await db.query(
       'UPDATE walkthrough_area_findings SET status=$1, corrective_action=COALESCE($2,corrective_action), updated_at=NOW() WHERE id=$3 RETURNING *',
       [status, corrective_action, req.params.findingId]
     );
     res.json({ success: true, finding: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
 // Photo upload for walkthrough findings — `photo_urls` stores Supabase Storage object
 // paths, not URLs; signed URLs are generated fresh whenever findings are read back.
-router.post('/walkthroughs/findings/:findingId/photos', (req, res, next) => {
+router.post('/walkthroughs/findings/:findingId/photos', requireRole(...SE_ROLES), (req, res, next) => {
   upload(req, res, err => { if (err) return res.status(400).json({ error: err.message }); next(); });
 }, async (req, res) => {
   try {
+    const { rows: existing } = await db.query(
+      `SELECT f.id, w.campus_id
+       FROM walkthrough_area_findings f
+       JOIN safety_walkthroughs w ON w.id = f.walkthrough_id
+       WHERE f.id = $1`,
+      [req.params.findingId]
+    );
+    if (!existing.length) return res.status(404).json({ error: 'Not found.' });
+    if (!assertCampusAccess(req.scope, existing[0].campus_id))
+      return res.status(403).json({ error: 'Outside your campus scope.' });
+
     const paths = await Promise.all(req.files.map(f => {
       const objectPath = `se-${Date.now()}-${Math.random().toString(36).slice(2,8)}${path.extname(f.originalname)}`;
       return uploadFile(BUCKETS.walkthroughPhotos, objectPath, f.buffer, f.mimetype);
@@ -373,7 +404,7 @@ router.post('/walkthroughs/findings/:findingId/photos', (req, res, next) => {
     const signedUrls = await Promise.all(rows[0].photo_urls.map(p => getSignedUrl(BUCKETS.walkthroughPhotos, p)));
     res.json({ success: true, photos: signedUrls });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -401,7 +432,7 @@ router.get('/behaviour', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -438,7 +469,7 @@ router.post('/behaviour', requireRole(...SE_ROLES), async (req, res) => {
 
     res.json({ success: true, record: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -458,7 +489,7 @@ router.get('/event-reports', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -489,7 +520,7 @@ router.post('/event-reports', requireRole(...SE_ROLES), async (req, res) => {
     );
     res.json({ success: true, report: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -518,7 +549,7 @@ router.get('/dispensary/visits', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -538,7 +569,7 @@ router.get('/dispensary/inventory', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -548,6 +579,10 @@ router.patch('/dispensary/quotations/:id/status', requireRole(...GLOBAL_SE), asy
   if (!['approved', 'rejected'].includes(status))
     return res.status(400).json({ error: 'Status must be approved or rejected.' });
   try {
+    const quotation = await loadScopedRow(db, 'drug_quotations', req.params.id, req.scope);
+    const blocked = forbiddenOrNotFound(res, quotation);
+    if (blocked) return blocked;
+
     const { rows } = await db.query(
       `UPDATE drug_quotations SET status=$1, reviewed_by=$2, reviewed_at=NOW(), review_notes=$3
        WHERE id=$4 RETURNING *`,
@@ -561,13 +596,13 @@ router.patch('/dispensary/quotations/:id/status', requireRole(...GLOBAL_SE), asy
       sendEmail({
         to: nurse.email,
         subject: `Drug Quotation ${status} — Silverleaf Academy`,
-        html: `<p>Dear ${nurse.name}, your drug quotation "<strong>${rows[0].title}</strong>" has been <strong>${status}</strong>. ${review_notes ? 'Notes: ' + review_notes : ''} - SE Department</p>`,
+        html: `<p>Dear ${escapeHtml(nurse.name)}, your drug quotation "<strong>${escapeHtml(rows[0].title)}</strong>" has been <strong>${escapeHtml(status)}</strong>. ${review_notes ? 'Notes: ' + escapeHtml(review_notes) : ''} - SE Department</p>`,
       });
     }
 
     res.json({ success: true, quotation: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -583,7 +618,7 @@ router.get('/events', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -598,7 +633,7 @@ router.post('/events', requireRole(...SE_ROLES), async (req, res) => {
     );
     res.json({ success: true, event: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -644,7 +679,7 @@ router.get('/analytics', async (req, res) => {
       walkScore:        walkScore.rows,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
