@@ -913,6 +913,13 @@ router.post('/events', requireRole(...MARKETING_ROLES), async (req, res) => {
 router.patch('/events/:id', requireRole(...MARKETING_ROLES), async (req, res) => {
   const { title, description, event_type, start_date, end_date, location } = req.body;
   try {
+    const event = await loadScopedRow(db, 'school_events', req.params.id, req.scope);
+    if (event === null) return res.status(404).json({ error: 'Not found.' });
+    if (event === false) return res.status(403).json({ error: 'Outside your campus scope.' });
+    // Global events (null campus) only editable by global heads
+    if (!req.scope.isGlobal && event.campus_id == null)
+      return res.status(403).json({ error: 'Campus staff cannot edit global events.' });
+
     const { rows } = await db.query(
       `UPDATE school_events SET title=$1, description=$2, event_type=$3,
          start_date=$4, end_date=$5, location=$6, updated_at=NOW()

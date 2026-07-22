@@ -427,6 +427,10 @@ router.get('/chronic', async (req, res) => {
 
 router.patch('/chronic/:id/acknowledge', requireRole(...ALL_DISP), async (req, res) => {
   try {
+    const flag = await loadScopedRow(db, 'chronic_visit_flags', req.params.id, req.scope);
+    const blocked = forbiddenOrNotFound(res, flag);
+    if (blocked) return blocked;
+
     await db.query(
       'UPDATE chronic_visit_flags SET acknowledged=TRUE, ack_by=$1, ack_at=NOW() WHERE id=$2',
       [req.user.id, req.params.id]

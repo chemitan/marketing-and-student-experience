@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const db = require('../db');
 
 if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET environment variable is required.');
@@ -95,7 +96,15 @@ function requireRole(...roles) {
 // ── Auth router ─────────────────────────────────────────────
 const authRouter = express.Router();
 
-authRouter.post('/login', async (req, res) => {
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many login attempts. Please try again later.' },
+});
+
+authRouter.post('/login', loginLimiter, async (req, res) => {
   const { email, password } = req.body;
   if (!email || !password)
     return res.status(400).json({ error: 'Email and password are required.' });

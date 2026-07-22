@@ -579,6 +579,10 @@ router.patch('/dispensary/quotations/:id/status', requireRole(...GLOBAL_SE), asy
   if (!['approved', 'rejected'].includes(status))
     return res.status(400).json({ error: 'Status must be approved or rejected.' });
   try {
+    const quotation = await loadScopedRow(db, 'drug_quotations', req.params.id, req.scope);
+    const blocked = forbiddenOrNotFound(res, quotation);
+    if (blocked) return blocked;
+
     const { rows } = await db.query(
       `UPDATE drug_quotations SET status=$1, reviewed_by=$2, reviewed_at=NOW(), review_notes=$3
        WHERE id=$4 RETURNING *`,
