@@ -3,15 +3,17 @@ const router  = express.Router();
 const db      = require('../db');
 const multer  = require('multer');
 const path    = require('path');
-const { authenticateSession, requireRole } = require('../middleware/auth');
+const { authenticateSession, requireRole, requirePasswordChanged } = require('../middleware/auth');
 const { sendSMS, sendEmail }               = require('../middleware/notifications');
 const { broadcast } = require('../lib/realtime');
 const { BUCKETS, uploadFile, getSignedUrl } = require('../lib/storage');
 
 router.use(authenticateSession);
+router.use(requirePasswordChanged);
 
 const SE_ROLES     = ['global_student_exp_head', 'campus_student_exp_head'];
 const GLOBAL_SE    = ['global_student_exp_head'];
+router.use(requireRole(...SE_ROLES));
 
 // Photo upload — buffered in memory, then pushed to Supabase Storage (no local disk on Vercel)
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } }).array('photos', 10);

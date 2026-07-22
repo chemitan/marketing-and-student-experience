@@ -1,14 +1,16 @@
 const express = require('express');
 const router  = express.Router();
 const db      = require('../db');
-const { authenticateSession, requireRole } = require('../middleware/auth');
+const { authenticateSession, requireRole, requirePasswordChanged } = require('../middleware/auth');
 const { sendEmail, sendSMS }               = require('../middleware/notifications');
 const { broadcast } = require('../lib/realtime');
 
 router.use(authenticateSession);
+router.use(requirePasswordChanged);
 
 const NURSE_ROLES = ['nurse'];
 const ALL_DISP    = ['nurse', 'global_student_exp_head', 'campus_student_exp_head'];
+router.use(requireRole(...ALL_DISP));
 
 // ── DASHBOARD ─────────────────────────────────────────────────
 router.get('/dashboard', async (req, res) => {
@@ -158,6 +160,12 @@ router.post('/inventory', requireRole(...NURSE_ROLES), async (req, res) => {
 router.patch('/inventory/:id', requireRole(...NURSE_ROLES), async (req, res) => {
   const { quantity, minimum_stock, expiry_date, storage_location } = req.body;
   try {
+    const { rows: existing } = await db.query('SELECT campus_id FROM drug_inventory WHERE id = $1', [req.params.id]);
+    if (!existing.length) return res.status(404).json({ error: 'Drug not found.' });
+    if (!req.scope.isGlobal && String(existing[0].campus_id) !== String(req.scope.campusId)) {
+      return res.status(403).json({ error: 'Drug is outside your campus scope.' });
+    }
+
     const { rows } = await db.query(
       `UPDATE drug_inventory SET
          quantity         = COALESCE($1, quantity),
@@ -170,7 +178,8 @@ router.patch('/inventory/:id', requireRole(...NURSE_ROLES), async (req, res) => 
     );
     res.json({ success: true, drug: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Patch inventory error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
@@ -526,7 +535,7 @@ router.get('/stats', async (req, res) => {
       db.query(
         `SELECT DATE_TRUNC('week', visit_date) AS week,
                 COUNT(*) AS visits, COUNT(*) FILTER (WHERE is_emergency) AS emergencies
-         FROM dispensary_visits ${cw} AND visit_date >= NOW() - INTERVAL '${interval}'
+         FROM dispensary_visits ${cw ? `${cw} AND` : 'WHERE'} visit_date >= NOW() - INTERVAL '${interval}'
          GROUP BY 1 ORDER BY 1`,
         p
       ),

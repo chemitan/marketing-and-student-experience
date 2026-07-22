@@ -2,9 +2,10 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const db = require('../db');
-const { authenticateSession, requireRole, validateSilverleafEmail, DEFAULT_PASSWORD, MANAGED_ROLES, BCRYPT_COST } = require('../middleware/auth');
+const { authenticateSession, requireRole, requirePasswordChanged, validateSilverleafEmail, sanitizeAdditionalRoles, DEFAULT_PASSWORD, MANAGED_ROLES, BCRYPT_COST } = require('../middleware/auth');
 
 router.use(authenticateSession);
+router.use(requirePasswordChanged);
 
 const GLOBAL_HEADS = ['global_marketing_head', 'global_student_exp_head'];
 
@@ -95,8 +96,7 @@ router.post('/users', requireRole(...GLOBAL_HEADS), async (req, res) => {
 
   try {
     const hash = await bcrypt.hash(DEFAULT_PASSWORD, BCRYPT_COST);
-    const additionalRolesArr = Array.isArray(additional_roles)
-      ? additional_roles.filter(r => r && r !== role) : [];
+    const additionalRolesArr = sanitizeAdditionalRoles(req.user.role, role, additional_roles);
 
     const { rows } = await db.query(
       `INSERT INTO users
@@ -105,10 +105,15 @@ router.post('/users', requireRole(...GLOBAL_HEADS), async (req, res) => {
        RETURNING id, name, email, role, campus_id, department`,
       [name, email.toLowerCase(), hash, role, additionalRolesArr, campus_id || null, department, phone]
     );
-    res.json({ success: true, user: rows[0], defaultPassword: DEFAULT_PASSWORD });
+    res.json({
+      success: true,
+      user: rows[0],
+      message: 'User created. Share the configured temporary password with them out of band.',
+    });
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'Email already registered.' });
-    res.status(500).json({ error: err.message });
+    console.error('Create user error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
@@ -125,8 +130,13 @@ router.patch('/users/:id', requireRole(...GLOBAL_HEADS), async (req, res) => {
         return res.status(403).json({ error: 'You can only assign roles within your own department.' });
     }
 
-    const additionalRolesArr = Array.isArray(additional_roles)
-      ? additional_roles.filter(r => r && r !== role) : undefined;
+    const primaryForExtras = role || undefined;
+    let additionalRolesArr;
+    if (Array.isArray(additional_roles)) {
+      const { rows: targetRows } = await db.query('SELECT role FROM users WHERE id = $1', [req.params.id]);
+      const effectivePrimary = primaryForExtras || targetRows[0]?.role;
+      additionalRolesArr = sanitizeAdditionalRoles(req.user.role, effectivePrimary, additional_roles);
+    }
 
     const { rows } = await db.query(
       `UPDATE users SET
@@ -145,12 +155,13 @@ router.patch('/users/:id', requireRole(...GLOBAL_HEADS), async (req, res) => {
     if (!rows.length) return res.status(404).json({ error: 'User not found.' });
     res.json({ success: true, user: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Update user error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
 // ── REPORTS ENGINE ──────────────────────────────────────────
-router.get('/reports', async (req, res) => {
+router.get('/reports', requireRole(...GLOBAL_HEADS), async (req, res) => {
   const { module, period = 'monthly', campus_id, from, to, format = 'json' } = req.query;
   const { scope } = req;
 

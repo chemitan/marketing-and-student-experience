@@ -2,23 +2,30 @@ const express = require('express');
 const router  = express.Router();
 const path    = require('path');
 const multer  = require('multer');
+const rateLimit = require('express-rate-limit');
 const db      = require('../db');
-const { authenticateSession, requireRole } = require('../middleware/auth');
+const { authenticateSession, requireRole, requirePasswordChanged } = require('../middleware/auth');
 const { sendEmail, sendSMS, sendWhatsApp }  = require('../middleware/notifications');
 const { broadcast } = require('../lib/realtime');
 const { BUCKETS, uploadFile, getSignedUrl } = require('../lib/storage');
 
-// Public — parent online form creates lead. Registered BEFORE the
-// authenticateSession middleware below so it stays reachable without a login token.
-router.post('/apply', async (req, res) => {
+const applyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many applications from this IP. Please try again later.' },
+});
+
+// Public — parent inquiry form creates a lead at the start of the funnel.
+// Does NOT insert admission_applications (that would jump to form_filled).
+// Registered BEFORE authenticateSession so it stays reachable without a login token.
+router.post('/apply', applyLimiter, async (req, res) => {
   const {
     campus_id, parent_name, parent_phone, parent_email, parent_phone2,
     whatsapp_number, occupation, residence, region,
     child_name, child_age, child_gender, interested_class, boarding_day,
     how_heard, source_detail, campaign_id,
-    student_first_name, student_last_name, student_dob, student_gender,
-    class_applying_for, boarding_preference, previous_school,
-    parent2_name, parent2_phone, parent2_email, special_needs, additional_info,
   } = req.body;
 
   if (!campus_id || !parent_name || !parent_phone)
@@ -32,47 +39,32 @@ router.post('/apply', async (req, res) => {
     );
     const siblingFlag = siblingCheck.rows.length > 0;
 
-    // Deduplicate by phone
+    // Deduplicate by phone — return existing lead without advancing stage
     const existing = await db.query(
-      'SELECT id FROM marketing_leads WHERE parent_phone = $1 AND campus_id = $2 LIMIT 1',
+      'SELECT id, computed_stage FROM marketing_leads WHERE parent_phone = $1 AND campus_id = $2 LIMIT 1',
       [parent_phone, campus_id]
     );
 
     let leadId;
     if (existing.rows.length) {
       leadId = existing.rows[0].id;
-    } else {
-      const leadResult = await db.query(
-        `INSERT INTO marketing_leads
-           (campus_id, parent_name, parent_phone, parent_phone2, parent_email,
-            whatsapp_number, occupation, residence, region,
-            child_name, child_age, child_gender, interested_class, boarding_day,
-            how_heard, source_detail, campaign_id, sibling_flag, source)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'online_form')
-         RETURNING id`,
-        [campus_id, parent_name, parent_phone, parent_phone2, parent_email,
-         whatsapp_number, occupation, residence, region,
-         child_name, child_age, child_gender, interested_class, boarding_day,
-         how_heard, source_detail, campaign_id || null, siblingFlag]
-      );
-      leadId = leadResult.rows[0].id;
+      return res.json({ success: true, leadId, existing: true });
     }
 
-    // Create application record — triggers stage to 'form_filled'
-    await db.query(
-      `INSERT INTO admission_applications
-         (lead_id, campus_id, student_first_name, student_last_name, student_dob,
-          student_gender, class_applying_for, boarding_preference, previous_school,
-          parent_name, parent_phone, parent_email,
-          parent2_name, parent2_phone, parent2_email,
-          special_needs, additional_info, ip_address)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-      [leadId, campus_id, student_first_name, student_last_name, student_dob,
-       student_gender, class_applying_for, boarding_preference, previous_school,
-       parent_name, parent_phone, parent_email,
-       parent2_name, parent2_phone, parent2_email,
-       special_needs, additional_info, req.ip]
+    const leadResult = await db.query(
+      `INSERT INTO marketing_leads
+         (campus_id, parent_name, parent_phone, parent_phone2, parent_email,
+          whatsapp_number, occupation, residence, region,
+          child_name, child_age, child_gender, interested_class, boarding_day,
+          how_heard, source_detail, campaign_id, sibling_flag, source)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'online_form')
+       RETURNING id`,
+      [campus_id, parent_name, parent_phone, parent_phone2, parent_email,
+       whatsapp_number, occupation, residence, region,
+       child_name, child_age, child_gender, interested_class, boarding_day,
+       how_heard, source_detail, campaign_id || null, siblingFlag]
     );
+    leadId = leadResult.rows[0].id;
 
     // Update lead score
     const { rows: scoreRows } = await db.query(
@@ -85,7 +77,7 @@ router.post('/apply', async (req, res) => {
       sendEmail({
         to: parent_email,
         subject: 'Application Received — Silverleaf Academy',
-        html: `<p>Dear ${parent_name}, we have received your application for ${child_name || 'your child'} at Silverleaf Academy. Our team will be in touch shortly. Thank you!</p>`,
+        html: `<p>Dear ${parent_name}, we have received your inquiry for ${child_name || 'your child'} at Silverleaf Academy. Our team will be in touch shortly. Thank you!</p>`,
       });
     }
 
@@ -99,13 +91,31 @@ router.post('/apply', async (req, res) => {
 
     res.json({ success: true, leadId });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Public apply error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
 router.use(authenticateSession);
+router.use(requirePasswordChanged);
 
 const MARKETING_ROLES = ['global_marketing_head', 'campus_marketing_head'];
+router.use(requireRole(...MARKETING_ROLES));
+
+function assertCampusAccess(scope, campusId) {
+  if (scope.isGlobal) return true;
+  return campusId != null && String(campusId) === String(scope.campusId);
+}
+
+async function loadLeadForScope(leadId, scope) {
+  const { rows } = await db.query(
+    'SELECT * FROM marketing_leads WHERE id = $1',
+    [leadId]
+  );
+  if (!rows.length) return null;
+  if (!assertCampusAccess(scope, rows[0].campus_id)) return false;
+  return rows[0];
+}
 
 // Days after the initial form-link nudge to send follow-up reminders
 const FORM_REMINDER_OFFSETS_DAYS = [3, 7];
@@ -122,7 +132,7 @@ async function sendApplicationLink(lead) {
   const link = `${EDADMIN_APPLICATION_URL}?ref=${lead.id}`;
   const message = `Dear ${lead.parent_name}, congratulations! ${childRef} has passed the admission interview at Silverleaf Academy. Please complete the online admission application here: ${link} — this takes you straight to our admissions system, and our team is notified automatically once you submit it.`;
 
-  if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message });
+  if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message, fallbackPhone: lead.parent_phone });
   else if (lead.parent_phone) sendSMS({ phone: lead.parent_phone, message });
   if (lead.parent_email) {
     sendEmail({
@@ -330,6 +340,10 @@ router.post('/leads', requireRole(...MARKETING_ROLES), async (req, res) => {
 router.patch('/leads/:id', requireRole(...MARKETING_ROLES), async (req, res) => {
   const { notes, follow_up_date, assigned_to, decline_reason, is_archived } = req.body;
   try {
+    const lead = await loadLeadForScope(req.params.id, req.scope);
+    if (lead === null) return res.status(404).json({ error: 'Lead not found.' });
+    if (lead === false) return res.status(403).json({ error: 'Lead is outside your campus scope.' });
+
     const { rows } = await db.query(
       `UPDATE marketing_leads SET
          notes         = COALESCE($1, notes),
@@ -344,7 +358,8 @@ router.patch('/leads/:id', requireRole(...MARKETING_ROLES), async (req, res) => 
     if (!rows.length) return res.status(404).json({ error: 'Lead not found.' });
     res.json({ success: true, lead: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Patch lead error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
@@ -354,6 +369,10 @@ router.patch('/leads/:id/status', requireRole(...MARKETING_ROLES), async (req, r
   if (!['declined', 'lapsed'].includes(status))
     return res.status(400).json({ error: 'Status must be declined or lapsed.' });
   try {
+    const lead = await loadLeadForScope(req.params.id, req.scope);
+    if (lead === null) return res.status(404).json({ error: 'Lead not found.' });
+    if (lead === false) return res.status(403).json({ error: 'Lead is outside your campus scope.' });
+
     const { rows } = await db.query(
       `UPDATE marketing_leads SET computed_stage = $1, decline_reason = $2, updated_at = NOW()
        WHERE id = $3 RETURNING *`,
@@ -361,7 +380,8 @@ router.patch('/leads/:id/status', requireRole(...MARKETING_ROLES), async (req, r
     );
     res.json({ success: true, lead: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Patch lead status error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
@@ -439,9 +459,9 @@ router.post('/leads/:id/send-form-link', requireRole(...MARKETING_ROLES), async 
 // payment) already advanced past this point.
 router.patch('/leads/:id/mark-enrolled', requireRole(...MARKETING_ROLES), async (req, res) => {
   try {
-    const { rows } = await db.query('SELECT * FROM marketing_leads WHERE id = $1', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'Lead not found.' });
-    const lead = rows[0];
+    const lead = await loadLeadForScope(req.params.id, req.scope);
+    if (lead === null) return res.status(404).json({ error: 'Lead not found.' });
+    if (lead === false) return res.status(403).json({ error: 'Lead is outside your campus scope.' });
 
     if (lead.computed_stage !== 'form_filled')
       return res.status(400).json({ error: 'Only leads with a completed admission form can be marked as enrolled.' });
@@ -453,7 +473,7 @@ router.patch('/leads/:id/mark-enrolled', requireRole(...MARKETING_ROLES), async 
     );
 
     const message = `Dear ${lead.parent_name}, congratulations! ${lead.child_name || 'Your child'} has been offered a place at Silverleaf Academy. Please complete the admission payment to secure the place, then send us your payment receipt so our admissions team can confirm it and finalize the enrolment.`;
-    if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message });
+    if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message, fallbackPhone: lead.parent_phone });
     else if (lead.parent_phone) sendSMS({ phone: lead.parent_phone, message });
     if (lead.parent_email) {
       sendEmail({
@@ -514,7 +534,7 @@ router.post('/tours', requireRole(...MARKETING_ROLES), async (req, res) => {
         html: `<p>${tourMessage}</p>`,
       });
     }
-    if (whatsapp_number) sendWhatsApp({ phone: whatsapp_number, message: tourMessage });
+    if (whatsapp_number) sendWhatsApp({ phone: whatsapp_number, message: tourMessage, fallbackPhone: booked_by_phone });
     else if (booked_by_phone) sendSMS({ phone: booked_by_phone, message: tourMessage });
 
     res.json({ success: true, booking: rows[0] });
@@ -588,7 +608,7 @@ router.post('/leads/:id/interviews', requireRole(...MARKETING_ROLES), async (req
     );
 
     const message = `Dear ${lead.parent_name}, welcome to the Silverleaf Academy family! We're pleased to invite ${lead.child_name || 'your child'} for an admission interview at our ${campusName || 'Silverleaf Academy'} campus on ${interview_date}${interview_time ? ` at ${interview_time}` : ''}. Please arrive 15 minutes early. We look forward to meeting you!`;
-    if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message });
+    if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message, fallbackPhone: lead.parent_phone });
     else if (lead.parent_phone) sendSMS({ phone: lead.parent_phone, message });
     if (lead.parent_email) {
       sendEmail({
@@ -629,7 +649,7 @@ router.patch('/interviews/:id/outcome', requireRole(...MARKETING_ROLES), async (
       await sendApplicationLink(lead);
     } else if (lead) {
       const message = `Dear ${lead.parent_name}, thank you for attending the admission interview for ${lead.child_name || 'your child'} at Silverleaf Academy. They did not pass this time — our admissions team will be in touch to discuss next steps.`;
-      if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message });
+      if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message, fallbackPhone: lead.parent_phone });
       else if (lead.parent_phone) sendSMS({ phone: lead.parent_phone, message });
       if (lead.parent_email) {
         sendEmail({
@@ -651,17 +671,22 @@ router.post('/payments', requireRole(...MARKETING_ROLES), async (req, res) => {
   const { lead_id, campus_id, amount, currency, payment_method, reference_number, paid_at, notes } = req.body;
   const campusId = req.scope.isGlobal ? campus_id : req.scope.campusId;
 
+  const numericAmount = Number(amount);
+  if (!Number.isFinite(numericAmount) || numericAmount <= 0)
+    return res.status(400).json({ error: 'amount must be a positive number.' });
+
   try {
-    const { rows: leadCheck } = await db.query('SELECT computed_stage FROM marketing_leads WHERE id = $1', [lead_id]);
-    if (!leadCheck.length) return res.status(404).json({ error: 'Lead not found.' });
-    if (leadCheck[0].computed_stage !== 'enrolled')
+    const leadRow = await loadLeadForScope(lead_id, req.scope);
+    if (leadRow === null) return res.status(404).json({ error: 'Lead not found.' });
+    if (leadRow === false) return res.status(403).json({ error: 'Lead is outside your campus scope.' });
+    if (leadRow.computed_stage !== 'enrolled')
       return res.status(400).json({ error: 'This lead must be enrolled before payment can be recorded.' });
 
     const { rows } = await db.query(
       `INSERT INTO admission_payments
          (lead_id, campus_id, amount, currency, payment_method, reference_number, paid_at, received_by, notes)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-      [lead_id, campusId, amount, currency || 'TZS', payment_method, reference_number, paid_at || new Date(), req.user.id, notes]
+      [lead_id, campusId, numericAmount, currency || 'TZS', payment_method, reference_number, paid_at || new Date(), req.user.id, notes]
     );
 
     // Update score
@@ -679,7 +704,7 @@ router.post('/payments', requireRole(...MARKETING_ROLES), async (req, res) => {
 
     // Payment confirmation / receipt to parent
     const receiptMsg = `Dear ${lead.parent_name}, we've received your admission payment of ${currency || 'TZS'} ${amount} for ${lead.child_name || 'your child'}${reference_number ? ` (ref: ${reference_number})` : ''}. Welcome to the Silverleaf Academy family! Our admissions team will be in touch with onboarding details.`;
-    if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message: receiptMsg });
+    if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message: receiptMsg, fallbackPhone: lead.parent_phone });
     else if (lead.parent_phone) sendSMS({ phone: lead.parent_phone, message: receiptMsg });
     if (lead.parent_email) {
       sendEmail({

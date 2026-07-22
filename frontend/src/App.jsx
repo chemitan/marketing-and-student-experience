@@ -38,24 +38,28 @@ const DispensaryReports   = lazy(() => import('./pages/dispensary/Reports'));
 const DispensaryProfile   = lazy(() => import('./pages/dispensary/Profile'));
 
 function Guard({ roles, children }) {
-  const { user } = useAuthStore();
+  const { user, mustChangePassword, hasAnyRole } = useAuthStore();
   if (!user) return <Navigate to="/login" replace />;
-  if (roles && !roles.includes(user.role)) return <Navigate to="/login" replace />;
+  if (mustChangePassword || user.mustChangePassword) {
+    return <Navigate to="/change-password" replace />;
+  }
+  if (roles && !hasAnyRole(...roles)) return <Navigate to="/login" replace />;
   return children;
 }
 
 const MKT  = ['global_marketing_head', 'campus_marketing_head'];
 const SE   = ['global_student_exp_head', 'campus_student_exp_head'];
-const DISP = ['nurse'];
+const DISP = ['nurse', 'global_student_exp_head', 'campus_student_exp_head'];
 
 export default function App() {
-  const { user } = useAuthStore();
+  const { user, mustChangePassword, hasAnyRole } = useAuthStore();
 
   function defaultRedirect() {
     if (!user) return '/login';
-    if (MKT.includes(user.role))  return '/marketing';
-    if (SE.includes(user.role))   return '/se';
-    if (DISP.includes(user.role)) return '/dispensary';
+    if (mustChangePassword || user.mustChangePassword) return '/change-password';
+    if (hasAnyRole(...MKT))  return '/marketing';
+    if (hasAnyRole(...SE))   return '/se';
+    if (hasAnyRole('nurse')) return '/dispensary';
     return '/login';
   }
 
@@ -66,7 +70,10 @@ export default function App() {
         <Routes>
           <Route path="/"      element={<Navigate to={defaultRedirect()} replace />} />
           <Route path="/login" element={<Login />} />
-          <Route path="/change-password" element={<ChangePassword />} />
+          <Route
+            path="/change-password"
+            element={user ? <ChangePassword /> : <Navigate to="/login" replace />}
+          />
 
           {/* ── MARKETING ── */}
           <Route path="/marketing"          element={<Guard roles={MKT}><MarketingDashboard /></Guard>} />

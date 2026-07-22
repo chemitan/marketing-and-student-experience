@@ -6,6 +6,7 @@ const compression = require('compression');
 const morgan      = require('morgan');
 
 const { authRouter }    = require('./middleware/auth');
+const { requireWebhookSecret } = require('./middleware/webhookAuth');
 const { sendEmail, sendSMS, sendWhatsApp } = require('./middleware/notifications');
 const { broadcast }      = require('./lib/realtime');
 const adminRoutes        = require('./routes/admin');
@@ -20,10 +21,15 @@ const app = express();
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(compression());
 app.use(morgan('dev'));
+
+const corsOrigin = process.env.FRONTEND_URL;
+if (!corsOrigin && process.env.NODE_ENV === 'production') {
+  console.warn('FRONTEND_URL is not set — CORS will reject browser origins in production.');
+}
 app.use(cors({
-  origin: process.env.FRONTEND_URL || '*',
+  origin: corsOrigin || (process.env.NODE_ENV === 'production' ? false : true),
   methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
-  allowedHeaders: ['Content-Type','Authorization'],
+  allowedHeaders: ['Content-Type','Authorization','X-Webhook-Secret'],
 }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
@@ -31,7 +37,7 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 // ── ROUTES ────────────────────────────────────────────────────
 app.get('/api/health', (req, res) => res.json({ status: 'online', timestamp: new Date() }));
 
-// Public route — parent application form
+// Public route — parent inquiry form (creates a lead only; does NOT skip to form_filled).
 // (req.url must be rewritten to '/apply' — mounting a Router via app.post(exactPath, ...)
 // does not strip/rewrite the path the way app.use(prefix, ...) does, so without this the
 // router's internal '/apply' route never matches and every request falls through to
@@ -44,8 +50,8 @@ app.use('/api/marketing',   marketingRoutes);
 app.use('/api/se',          seRoutes);
 app.use('/api/dispensary',  dispensaryRoutes);
 
-// Puffer webhook (public, no auth)
-app.post('/api/webhooks/puffer', async (req, res) => {
+// Puffer webhook — requires PUFFER_WEBHOOK_SECRET (falls back to WEBHOOK_SECRET)
+app.post('/api/webhooks/puffer', requireWebhookSecret('PUFFER_WEBHOOK_SECRET', 'WEBHOOK_SECRET'), async (req, res) => {
   try {
     const payload = Array.isArray(req.body) ? req.body : [req.body];
     for (const item of payload) {
@@ -63,14 +69,15 @@ app.post('/api/webhooks/puffer', async (req, res) => {
     broadcast('global', 'social-updated', { source: 'puffer' });
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Puffer webhook error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
 // Ed Admin webhook — fired when the parent submits the online admission
 // application (silverleafacademy.ed-space.net/onlineapplication.cfm?ref=<lead_id>).
 // Idempotent: a lead only ever gets one admission_applications row from this path.
-app.post('/api/webhooks/edadmin/application-submitted', async (req, res) => {
+app.post('/api/webhooks/edadmin/application-submitted', requireWebhookSecret('EDADMIN_WEBHOOK_SECRET', 'WEBHOOK_SECRET'), async (req, res) => {
   try {
     const { lead_id, edadmin_ref } = req.body;
     if (!lead_id) return res.status(400).json({ error: 'lead_id is required.' });
@@ -97,7 +104,8 @@ app.post('/api/webhooks/edadmin/application-submitted', async (req, res) => {
 
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Ed Admin application-submitted error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
@@ -105,7 +113,7 @@ app.post('/api/webhooks/edadmin/application-submitted', async (req, res) => {
 // Guarded so it only advances a lead that's exactly at 'form_filled' — if staff already
 // used the manual "Mark as Enrolled" fallback, or the lead has since paid/declined/lapsed,
 // this just backfills edadmin_ref for reconciliation instead of overwriting the stage.
-app.post('/api/webhooks/edadmin/enrolment-confirmed', async (req, res) => {
+app.post('/api/webhooks/edadmin/enrolment-confirmed', requireWebhookSecret('EDADMIN_WEBHOOK_SECRET', 'WEBHOOK_SECRET'), async (req, res) => {
   try {
     const { lead_id, edadmin_student_id, enrolment_date } = req.body;
     if (lead_id) {
@@ -129,7 +137,7 @@ app.post('/api/webhooks/edadmin/enrolment-confirmed', async (req, res) => {
         const lead = leadRows[0];
         if (lead) {
           const message = `Dear ${lead.parent_name}, congratulations! ${lead.child_name || 'Your child'} has been offered a place at Silverleaf Academy. Please complete the admission payment to secure the place, then send us your payment receipt so our admissions team can confirm it and finalize the enrolment.`;
-          if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message });
+          if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message, fallbackPhone: lead.parent_phone });
           else if (lead.parent_phone) sendSMS({ phone: lead.parent_phone, message });
           if (lead.parent_email) {
             sendEmail({ to: lead.parent_email, subject: 'Congratulations — Admission Offer from Silverleaf Academy', html: `<p>${message}</p>` });
@@ -144,7 +152,8 @@ app.post('/api/webhooks/edadmin/enrolment-confirmed', async (req, res) => {
     }
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Ed Admin enrolment-confirmed error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
@@ -152,10 +161,15 @@ app.post('/api/webhooks/edadmin/enrolment-confirmed', async (req, res) => {
 // admission payment as received. Coexists with the manual "Record Payment"
 // action in the UI (marketing.js POST /payments); whichever fires first wins,
 // the other is a no-op via the idempotency check below.
-app.post('/api/webhooks/edadmin/payment-confirmed', async (req, res) => {
+app.post('/api/webhooks/edadmin/payment-confirmed', requireWebhookSecret('EDADMIN_WEBHOOK_SECRET', 'WEBHOOK_SECRET'), async (req, res) => {
   try {
     const { lead_id, amount, currency, payment_method, reference_number, paid_at, edadmin_ref } = req.body;
-    if (!lead_id || !amount) return res.status(400).json({ error: 'lead_id and amount are required.' });
+    if (!lead_id || amount === undefined || amount === null)
+      return res.status(400).json({ error: 'lead_id and amount are required.' });
+
+    const numericAmount = Number(amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0)
+      return res.status(400).json({ error: 'amount must be a positive number.' });
 
     const { rows: existingPay } = await db.query('SELECT id FROM admission_payments WHERE lead_id = $1', [lead_id]);
     if (existingPay.length) return res.json({ success: true, alreadyRecorded: true });
@@ -171,7 +185,7 @@ app.post('/api/webhooks/edadmin/payment-confirmed', async (req, res) => {
     await db.query(
       `INSERT INTO admission_payments (lead_id, campus_id, amount, currency, payment_method, reference_number, paid_at, notes, edadmin_ref)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [lead_id, lead.campus_id, amount, currency || 'TZS', payment_method || 'edadmin', reference_number || null,
+      [lead_id, lead.campus_id, numericAmount, currency || 'TZS', payment_method || 'edadmin', reference_number || null,
        paid_at || new Date(), 'Recorded automatically via Ed Admin finance confirmation.', edadmin_ref || null]
     );
 
@@ -181,18 +195,19 @@ app.post('/api/webhooks/edadmin/payment-confirmed', async (req, res) => {
       await db.query('UPDATE marketing_campaigns SET conversions = conversions + 1 WHERE id = $1', [lead.campaign_id]);
     }
 
-    const receiptMsg = `Dear ${lead.parent_name}, we've received your admission payment of ${currency || 'TZS'} ${amount} for ${lead.child_name || 'your child'}${reference_number ? ` (ref: ${reference_number})` : ''}. Welcome to the Silverleaf Academy family! Our admissions team will be in touch with onboarding details.`;
-    if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message: receiptMsg });
+    const receiptMsg = `Dear ${lead.parent_name}, we've received your admission payment of ${currency || 'TZS'} ${numericAmount} for ${lead.child_name || 'your child'}${reference_number ? ` (ref: ${reference_number})` : ''}. Welcome to the Silverleaf Academy family! Our admissions team will be in touch with onboarding details.`;
+    if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message: receiptMsg, fallbackPhone: lead.parent_phone });
     else if (lead.parent_phone) sendSMS({ phone: lead.parent_phone, message: receiptMsg });
     if (lead.parent_email) {
       sendEmail({ to: lead.parent_email, subject: 'Payment Received — Welcome to Silverleaf Academy', html: `<p>${receiptMsg}</p>` });
     }
 
-    broadcast(lead.campus_id ? `campus-${lead.campus_id}` : 'global', 'admission_paid', { leadId: lead_id, amount, campusId: lead.campus_id });
+    broadcast(lead.campus_id ? `campus-${lead.campus_id}` : 'global', 'admission_paid', { leadId: lead_id, amount: numericAmount, campusId: lead.campus_id });
 
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Ed Admin payment-confirmed error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 

@@ -7,11 +7,12 @@ import { Eye, EyeOff, Lock } from 'lucide-react';
 import { BRAND } from '../../theme';
 
 export default function ChangePassword() {
-  const { user, logout } = useAuthStore();
+  const { user, logout, mustChangePassword } = useAuthStore();
   const navigate = useNavigate();
   const [form, setForm] = useState({ current_password: '', new_password: '', confirm: '' });
   const [show, setShow] = useState({ current: false, new: false });
   const [loading, setLoading] = useState(false);
+  const forced = mustChangePassword || user?.mustChangePassword;
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -41,7 +42,7 @@ export default function ChangePassword() {
           </div>
           <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: C.text }}>Set Your Password</h2>
           <p style={{ margin: '6px 0 0', fontSize: 13, color: C.muted }}>
-            {user?.mustChangePassword ? 'You must change your default password before continuing.' : 'Update your account password.'}
+            {forced ? 'You must change your default password before continuing.' : 'Update your account password.'}
           </p>
         </div>
 
