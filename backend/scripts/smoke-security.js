@@ -112,5 +112,17 @@ check('requirePasswordChanged blocks flagged JWTs', () => {
   assert.strictEqual(status.body.code, 'MUST_CHANGE_PASSWORD');
 });
 
+const { escapeHtml, assertCampusAccess } = require('../lib/safe');
+
+check('escapeHtml escapes markup', () => {
+  assert.strictEqual(escapeHtml('<script>x</script>'), '&lt;script&gt;x&lt;/script&gt;');
+});
+
+check('assertCampusAccess allows global and matching campus', () => {
+  assert.strictEqual(assertCampusAccess({ isGlobal: true, campusId: null }, 9), true);
+  assert.strictEqual(assertCampusAccess({ isGlobal: false, campusId: 3 }, 3), true);
+  assert.strictEqual(assertCampusAccess({ isGlobal: false, campusId: 3 }, 9), false);
+});
+
 console.log(`\n${passed} checks passed`);
 if (process.exitCode) process.exit(1);

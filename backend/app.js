@@ -8,6 +8,7 @@ const morgan      = require('morgan');
 const { authRouter }    = require('./middleware/auth');
 const { requireWebhookSecret } = require('./middleware/webhookAuth');
 const { sendEmail, sendSMS, sendWhatsApp } = require('./middleware/notifications');
+const { escapeHtml } = require('./lib/safe');
 const { broadcast }      = require('./lib/realtime');
 const adminRoutes        = require('./routes/admin');
 const marketingRoutes    = require('./routes/marketing');
@@ -140,7 +141,7 @@ app.post('/api/webhooks/edadmin/enrolment-confirmed', requireWebhookSecret('EDAD
           if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message, fallbackPhone: lead.parent_phone });
           else if (lead.parent_phone) sendSMS({ phone: lead.parent_phone, message });
           if (lead.parent_email) {
-            sendEmail({ to: lead.parent_email, subject: 'Congratulations — Admission Offer from Silverleaf Academy', html: `<p>${message}</p>` });
+            sendEmail({ to: lead.parent_email, subject: 'Congratulations — Admission Offer from Silverleaf Academy', html: `<p>${escapeHtml(message)}</p>` });
           }
         }
       } else if (rows.length) {
@@ -199,7 +200,7 @@ app.post('/api/webhooks/edadmin/payment-confirmed', requireWebhookSecret('EDADMI
     if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message: receiptMsg, fallbackPhone: lead.parent_phone });
     else if (lead.parent_phone) sendSMS({ phone: lead.parent_phone, message: receiptMsg });
     if (lead.parent_email) {
-      sendEmail({ to: lead.parent_email, subject: 'Payment Received — Welcome to Silverleaf Academy', html: `<p>${receiptMsg}</p>` });
+      sendEmail({ to: lead.parent_email, subject: 'Payment Received — Welcome to Silverleaf Academy', html: `<p>${escapeHtml(receiptMsg)}</p>` });
     }
 
     broadcast(lead.campus_id ? `campus-${lead.campus_id}` : 'global', 'admission_paid', { leadId: lead_id, amount: numericAmount, campusId: lead.campus_id });

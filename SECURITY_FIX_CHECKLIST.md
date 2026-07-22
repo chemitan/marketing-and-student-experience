@@ -3,8 +3,6 @@
 Branch: `fix/security-and-ops-hardening`  
 Started: 2026-07-22
 
-Track progress here as we fix, test, and commit. Mark items `[x]` when done and tested.
-
 ---
 
 ## Critical
@@ -17,7 +15,7 @@ Track progress here as we fix, test, and commit. Mark items `[x]` when done and 
 ## High
 
 - [x] **H1** `requireRole` on all module GET routes
-- [x] **H2** Campus scoping on ID-based mutations (IDOR) — leads + inventory (+ payments)
+- [x] **H2** Campus scoping on ID-based mutations (leads, payments, inventory, tours, campaigns, interviews, SE findings, referrals, purchases)
 - [x] **H3** Run migrations `002`–`006` via `db:migrate`
 - [x] **H4** Cron secret fail-closed + safe CORS default
 
@@ -30,22 +28,46 @@ Track progress here as we fix, test, and commit. Mark items `[x]` when done and 
 ## Other
 
 - [x] **O1** Frontend Guard honors `additionalRoles` + forced password redirect
-- [x] **O2** Avoid leaking raw `err.message` on webhook/auth 500s (key paths)
+- [x] **O2** Scrub route `err.message` 500 leaks via `sendServerError`
 - [x] **O3** Validate payment amounts (positive number)
 - [x] **O4** Document new env vars (`WEBHOOK_SECRET`, `AT_WA_NUMBER`, etc.)
 - [x] **O5** Fix dispensary global stats SQL (`FROM ... AND` bug)
+- [x] **O6** HTML-escape email interpolations
+- [x] **O7** API interceptor redirects on `MUST_CHANGE_PASSWORD`
 
 ## Verification
 
-- [x] Unit/smoke tests for auth middleware + webhook guard (`npm run test:security` — 9/9)
-- [ ] Manual API smoke against a running server (health, login, webhook 401)
-- [x] Checklist updated after hardening batch
+- [x] Smoke tests (`npm run test:security`)
+- [ ] Manual API smoke against a running server (needs your `DATABASE_URL` / Supabase)
 
-## Follow-ups (optional / next loop)
+## How to test locally
 
-- [ ] Extend campus IDOR checks to tours, campaigns, interviews, SE findings
-- [ ] Broader `err.message` scrubbing on remaining route 500s
-- [ ] HTML-escape interpolated names in email bodies
+```bash
+# 1) Backend env
+cp backend/.env.example backend/.env
+# fill: DATABASE_URL, JWT_SECRET, DEFAULT_PASSWORD, FRONTEND_URL,
+#       WEBHOOK_SECRET, CRON_SECRET, SUPABASE_* 
+
+# 2) Migrate + seed
+cd backend && npm run db:migrate && npm run db:seed
+
+# 3) Run API
+npm run dev
+
+# 4) Frontend
+cd ../frontend && cp .env.example .env   # set VITE_API_URL
+npm install && npm run dev
+
+# 5) Login with seeded marketing@silverleaf.co.tz + DEFAULT_PASSWORD
+#    (you'll be forced to change password)
+```
+
+Quick checks without UI:
+```bash
+curl -s localhost:5000/api/health
+curl -s -X POST localhost:5000/api/webhooks/puffer -H 'Content-Type: application/json' -d '{}'
+# expect 401 or 503 without secret
+```
 
 ---
 
@@ -53,4 +75,6 @@ Track progress here as we fix, test, and commit. Mark items `[x]` when done and 
 
 | Commit | Items |
 |--------|-------|
-| _(this)_ | C1–C4, H1–H4, M1–M3, O1–O5 + smoke tests |
+| e57417f | C1–C4, H1–H4, M1–M3, O1–O5 |
+| 0f760aa | backend .env.example tracking |
+| _(next)_ | IDOR sweep, safe errors, HTML escape, more tests |

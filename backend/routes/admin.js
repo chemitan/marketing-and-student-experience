@@ -3,6 +3,7 @@ const router = express.Router();
 const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { authenticateSession, requireRole, requirePasswordChanged, validateSilverleafEmail, sanitizeAdditionalRoles, DEFAULT_PASSWORD, MANAGED_ROLES, BCRYPT_COST } = require('../middleware/auth');
+const { sendServerError, escapeHtml, loadScopedRow, forbiddenOrNotFound, assertCampusAccess } = require('../lib/safe');
 
 router.use(authenticateSession);
 router.use(requirePasswordChanged);
@@ -15,7 +16,7 @@ router.get('/campuses', async (req, res) => {
     const { rows } = await db.query('SELECT * FROM campuses ORDER BY name');
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -30,7 +31,7 @@ router.post('/campuses', requireRole(...GLOBAL_HEADS), async (req, res) => {
     res.json({ success: true, campus: rows[0] });
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'Campus code already exists.' });
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -47,7 +48,7 @@ router.patch('/campuses/:id', requireRole(...GLOBAL_HEADS), async (req, res) => 
     );
     res.json({ success: true, campus: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -79,7 +80,7 @@ router.get('/users', requireRole(...GLOBAL_HEADS), async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -199,7 +200,7 @@ router.get('/reports', requireRole(...GLOBAL_HEADS), async (req, res) => {
       res.json({ period, dateFilter, campus_id: campusFilter, data, format });
     }
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 

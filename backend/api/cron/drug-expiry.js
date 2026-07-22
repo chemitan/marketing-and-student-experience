@@ -3,6 +3,7 @@
 const db = require('../../db');
 const { assertCronAuthorized } = require('../../middleware/cronAuth');
 const { sendEmail } = require('../../middleware/notifications');
+const { escapeHtml } = require('../../lib/safe');
 
 module.exports = async (req, res) => {
   if (!assertCronAuthorized(req, res)) return;
@@ -24,7 +25,7 @@ module.exports = async (req, res) => {
         const ok = await sendEmail({
           to: nurse.email,
           subject: `Drug expiry alert — ${drug.drug_name} (${drug.campus_name})`,
-          html: `<p>Dear ${nurse.name},</p><p><strong>${drug.drug_name}</strong> at ${drug.campus_name} expires on <strong>${drug.expiry_date}</strong>. Please review inventory and reorder if needed.</p>`,
+          html: `<p>Dear ${escapeHtml(nurse.name)},</p><p><strong>${escapeHtml(drug.drug_name)}</strong> at ${escapeHtml(drug.campus_name)} expires on <strong>${escapeHtml(drug.expiry_date)}</strong>. Please review inventory and reorder if needed.</p>`,
         });
         if (ok) notified++;
         else console.log(`⚠️  Expiry alert (email not sent): ${drug.drug_name} → ${nurse.email}`);

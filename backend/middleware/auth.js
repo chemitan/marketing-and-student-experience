@@ -203,7 +203,8 @@ authRouter.patch('/change-email', authenticateSession, requirePasswordChanged, a
     res.json({ success: true });
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'Email already in use.' });
-    res.status(500).json({ error: err.message });
+    console.error('Change email error:', err.message);
+    res.status(500).json({ error: 'Internal server error.' });
   }
 });
 

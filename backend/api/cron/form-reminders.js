@@ -3,6 +3,7 @@
 const db = require('../../db');
 const { assertCronAuthorized } = require('../../middleware/cronAuth');
 const { sendSMS, sendEmail, sendWhatsApp } = require('../../middleware/notifications');
+const { escapeHtml } = require('../../lib/safe');
 
 const FORM_REMINDER_OFFSETS_DAYS = [3, 7];
 const FORM_REMINDER_STOP_STAGES  = ['form_filled', 'enrolled', 'admission_paid', 'declined', 'lapsed', 'dead_lead'];
@@ -44,7 +45,7 @@ module.exports = async (req, res) => {
         sendEmail({
           to: r.parent_email,
           subject: 'Reminder — Complete Your Admission Form',
-          html: `<p>Dear ${r.parent_name}, a friendly reminder to complete ${r.child_name || 'your child'}'s admission form for Silverleaf Academy.</p><p><a href="${link}">${link}</a></p>`,
+          html: `<p>Dear ${escapeHtml(r.parent_name)}, a friendly reminder to complete ${escapeHtml(r.child_name || 'your child')}'s admission form for Silverleaf Academy.</p><p><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></p>`,
         });
       }
 

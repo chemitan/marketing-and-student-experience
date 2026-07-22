@@ -8,6 +8,7 @@ const { authenticateSession, requireRole, requirePasswordChanged } = require('..
 const { sendEmail, sendSMS, sendWhatsApp }  = require('../middleware/notifications');
 const { broadcast } = require('../lib/realtime');
 const { BUCKETS, uploadFile, getSignedUrl } = require('../lib/storage');
+const { sendServerError, escapeHtml, loadScopedRow, forbiddenOrNotFound } = require('../lib/safe');
 
 const applyLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -77,7 +78,7 @@ router.post('/apply', applyLimiter, async (req, res) => {
       sendEmail({
         to: parent_email,
         subject: 'Application Received — Silverleaf Academy',
-        html: `<p>Dear ${parent_name}, we have received your inquiry for ${child_name || 'your child'} at Silverleaf Academy. Our team will be in touch shortly. Thank you!</p>`,
+        html: `<p>Dear ${escapeHtml(parent_name)}, we have received your inquiry for ${escapeHtml(child_name || 'your child')} at Silverleaf Academy. Our team will be in touch shortly. Thank you!</p>`,
       });
     }
 
@@ -138,7 +139,7 @@ async function sendApplicationLink(lead) {
     sendEmail({
       to: lead.parent_email,
       subject: 'Complete Your Admission Application — Silverleaf Academy',
-      html: `<p>Dear ${lead.parent_name}, congratulations! ${childRef} has passed the admission interview at Silverleaf Academy.</p><p>Please click below to complete the online admission application:</p><p><a href="${link}">${link}</a></p><p>This takes you straight to our admissions system — our team is notified automatically once you submit it.</p>`,
+      html: `<p>Dear ${escapeHtml(lead.parent_name)}, congratulations! ${escapeHtml(childRef)} has passed the admission interview at Silverleaf Academy.</p><p>Please click below to complete the online admission application:</p><p><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></p><p>This takes you straight to our admissions system — our team is notified automatically once you submit it.</p>`,
     });
   }
 
@@ -235,7 +236,7 @@ router.get('/dashboard', async (req, res) => {
       campusBreakdown: campusBreakdown.rows,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -293,7 +294,7 @@ router.get('/leads', async (req, res) => {
 
     res.json({ data: leads.rows, total: parseInt(total.rows[0].count), page: +page, limit: +limit });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -333,7 +334,7 @@ router.post('/leads', requireRole(...MARKETING_ROLES), async (req, res) => {
 
     res.json({ success: true, lead: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -398,7 +399,7 @@ router.get('/admission-form', async (req, res) => {
     const signedUrl = await getSignedUrl(BUCKETS.admissionForms, rows[0].file_url);
     res.json({ ...rows[0], file_url: signedUrl });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -419,7 +420,7 @@ router.post('/admission-form', requireRole(...MARKETING_ROLES), (req, res) => {
       const signedUrl = await getSignedUrl(BUCKETS.admissionForms, rows[0].file_url);
       res.json({ success: true, ...rows[0], file_url: signedUrl });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      return sendServerError(res, err);
     }
   });
 });
@@ -429,6 +430,10 @@ router.post('/admission-form', requireRole(...MARKETING_ROLES), (req, res) => {
 // message didn't land.
 router.post('/leads/:id/send-form-link', requireRole(...MARKETING_ROLES), async (req, res) => {
   try {
+    const scoped = await loadLeadForScope(req.params.id, req.scope);
+    if (scoped === null) return res.status(404).json({ error: 'Lead not found.' });
+    if (scoped === false) return res.status(403).json({ error: 'Lead is outside your campus scope.' });
+
     const { rows } = await db.query(
       `SELECT id, parent_name, child_name, parent_phone, parent_email, whatsapp_number, computed_stage,
               EXISTS(SELECT 1 FROM admission_applications WHERE lead_id = marketing_leads.id) AS has_application,
@@ -436,7 +441,6 @@ router.post('/leads/:id/send-form-link', requireRole(...MARKETING_ROLES), async 
        FROM marketing_leads WHERE id = $1`,
       [req.params.id]
     );
-    if (!rows.length) return res.status(404).json({ error: 'Lead not found.' });
     const lead = rows[0];
 
     if (lead.has_application || STAGE_COMPLETE.includes(lead.computed_stage))
@@ -449,7 +453,7 @@ router.post('/leads/:id/send-form-link', requireRole(...MARKETING_ROLES), async 
 
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -479,13 +483,13 @@ router.patch('/leads/:id/mark-enrolled', requireRole(...MARKETING_ROLES), async 
       sendEmail({
         to: lead.parent_email,
         subject: 'Congratulations — Admission Offer from Silverleaf Academy',
-        html: `<p>${message}</p>`,
+        html: `<p>${escapeHtml(message)}</p>`,
       });
     }
 
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -504,7 +508,7 @@ router.get('/tours', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -513,6 +517,12 @@ router.post('/tours', requireRole(...MARKETING_ROLES), async (req, res) => {
   const campusId = req.scope.isGlobal ? campus_id : req.scope.campusId;
 
   try {
+    if (lead_id) {
+      const lead = await loadLeadForScope(lead_id, req.scope);
+      if (lead === null) return res.status(404).json({ error: 'Lead not found.' });
+      if (lead === false) return res.status(403).json({ error: 'Lead is outside your campus scope.' });
+    }
+
     const { rows } = await db.query(
       `INSERT INTO tour_bookings (lead_id, campus_id, booked_by_name, booked_by_phone, booked_by_email, tour_date, tour_time, conducted_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
@@ -531,7 +541,7 @@ router.post('/tours', requireRole(...MARKETING_ROLES), async (req, res) => {
       sendEmail({
         to: booked_by_email,
         subject: 'Tour Booking Confirmed — Silverleaf Academy',
-        html: `<p>${tourMessage}</p>`,
+        html: `<p>${escapeHtml(tourMessage)}</p>`,
       });
     }
     if (whatsapp_number) sendWhatsApp({ phone: whatsapp_number, message: tourMessage, fallbackPhone: booked_by_phone });
@@ -539,20 +549,24 @@ router.post('/tours', requireRole(...MARKETING_ROLES), async (req, res) => {
 
     res.json({ success: true, booking: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
 router.patch('/tours/:id', requireRole(...MARKETING_ROLES), async (req, res) => {
   const { status, rating, feedback } = req.body;
   try {
+    const tour = await loadScopedRow(db, 'tour_bookings', req.params.id, req.scope);
+    const blocked = forbiddenOrNotFound(res, tour);
+    if (blocked) return blocked;
+
     const { rows } = await db.query(
       'UPDATE tour_bookings SET status=$1, rating=$2, feedback=$3 WHERE id=$4 RETURNING *',
       [status, rating, feedback, req.params.id]
     );
     res.json({ success: true, booking: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -571,7 +585,7 @@ router.get('/interviews', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -582,13 +596,16 @@ router.post('/leads/:id/interviews', requireRole(...MARKETING_ROLES), async (req
   if (!interview_date) return res.status(400).json({ error: 'Interview date is required.' });
 
   try {
+    const scoped = await loadLeadForScope(req.params.id, req.scope);
+    if (scoped === null) return res.status(404).json({ error: 'Lead not found.' });
+    if (scoped === false) return res.status(403).json({ error: 'Lead is outside your campus scope.' });
+
     const { rows } = await db.query(
       `SELECT id, campus_id, parent_name, child_name, parent_phone, parent_email, whatsapp_number,
               EXISTS(SELECT 1 FROM tour_bookings WHERE lead_id = marketing_leads.id) AS has_tour
        FROM marketing_leads WHERE id = $1`,
       [req.params.id]
     );
-    if (!rows.length) return res.status(404).json({ error: 'Lead not found.' });
     const lead = rows[0];
 
     if (!lead.has_tour)
@@ -614,13 +631,13 @@ router.post('/leads/:id/interviews', requireRole(...MARKETING_ROLES), async (req
       sendEmail({
         to: lead.parent_email,
         subject: 'Admission Interview Scheduled — Silverleaf Academy',
-        html: `<p>${message}</p>`,
+        html: `<p>${escapeHtml(message)}</p>`,
       });
     }
 
     res.json({ success: true, booking: booking[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -632,6 +649,10 @@ router.patch('/interviews/:id/outcome', requireRole(...MARKETING_ROLES), async (
     return res.status(400).json({ error: 'Outcome must be passed or failed.' });
 
   try {
+    const bookingRow = await loadScopedRow(db, 'interview_bookings', req.params.id, req.scope);
+    const blocked = forbiddenOrNotFound(res, bookingRow);
+    if (blocked) return blocked;
+
     const { rows } = await db.query(
       `UPDATE interview_bookings SET outcome = $1, status = 'completed', notes = COALESCE($2, notes), updated_at = NOW()
        WHERE id = $3 RETURNING *`,
@@ -655,14 +676,14 @@ router.patch('/interviews/:id/outcome', requireRole(...MARKETING_ROLES), async (
         sendEmail({
           to: lead.parent_email,
           subject: 'Interview Result — Silverleaf Academy',
-          html: `<p>${message}</p>`,
+          html: `<p>${escapeHtml(message)}</p>`,
         });
       }
     }
 
     res.json({ success: true, booking });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -710,7 +731,7 @@ router.post('/payments', requireRole(...MARKETING_ROLES), async (req, res) => {
       sendEmail({
         to: lead.parent_email,
         subject: 'Payment Received — Welcome to Silverleaf Academy',
-        html: `<p>${receiptMsg}</p>`,
+        html: `<p>${escapeHtml(receiptMsg)}</p>`,
       });
     }
 
@@ -719,7 +740,7 @@ router.post('/payments', requireRole(...MARKETING_ROLES), async (req, res) => {
 
     res.json({ success: true, payment: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -740,7 +761,7 @@ router.get('/campaigns', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -762,7 +783,7 @@ router.post('/campaigns', requireRole(...MARKETING_ROLES), async (req, res) => {
     );
     res.json({ success: true, campaign: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -772,6 +793,17 @@ router.patch('/campaigns/:id', requireRole(...MARKETING_ROLES), async (req, res)
     type, campus_id, start_date, station_name, air_times, location_desc, platform,
   } = req.body;
   try {
+    const campaign = await loadScopedRow(db, 'marketing_campaigns', req.params.id, req.scope);
+    // Global campaigns (null campus) are editable by global heads only
+    if (campaign === null) return res.status(404).json({ error: 'Not found.' });
+    if (campaign === false) return res.status(403).json({ error: 'Outside your campus scope.' });
+    if (!req.scope.isGlobal && campaign.campus_id == null)
+      return res.status(403).json({ error: 'Campus staff cannot edit global campaigns.' });
+
+    const nextCampusId = campus_id === undefined
+      ? campaign.campus_id
+      : (req.scope.isGlobal ? (campus_id || null) : req.scope.campusId);
+
     const { rows } = await db.query(
       `UPDATE marketing_campaigns SET
          name          = COALESCE($1, name),
@@ -790,12 +822,12 @@ router.patch('/campaigns/:id', requireRole(...MARKETING_ROLES), async (req, res)
          updated_at    = NOW()
        WHERE id = $14 RETURNING *`,
       [name, status, spent, budget, description, end_date,
-       type, campus_id === undefined ? undefined : (campus_id || null), start_date, station_name, air_times, location_desc, platform,
+       type, nextCampusId, start_date, station_name, air_times, location_desc, platform,
        req.params.id]
     );
     res.json({ success: true, campaign: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -822,7 +854,7 @@ router.get('/social', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -842,7 +874,7 @@ router.post('/social', requireRole(...MARKETING_ROLES), async (req, res) => {
     );
     res.json({ success: true, data: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -858,7 +890,7 @@ router.get('/events', async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -874,7 +906,7 @@ router.post('/events', requireRole(...MARKETING_ROLES), async (req, res) => {
     );
     res.json({ success: true, event: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -889,7 +921,7 @@ router.patch('/events/:id', requireRole(...MARKETING_ROLES), async (req, res) =>
     );
     res.json({ success: true, event: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -934,7 +966,7 @@ router.get('/analytics', async (req, res) => {
 
     res.json({ trend: trend.rows, conversion: conversionRates.rows[0], sources: topSources.rows });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -950,7 +982,7 @@ router.get('/waitlist', requireRole(...MARKETING_ROLES), async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -965,7 +997,7 @@ router.post('/waitlist', requireRole(...MARKETING_ROLES), async (req, res) => {
     );
     res.json({ success: true, entry: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -981,7 +1013,7 @@ router.get('/tasks', requireRole(...MARKETING_ROLES), async (req, res) => {
     );
     res.json(rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
@@ -994,7 +1026,7 @@ router.patch('/tasks/:id', requireRole(...MARKETING_ROLES), async (req, res) => 
     );
     res.json({ success: true, task: rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err);
   }
 });
 
