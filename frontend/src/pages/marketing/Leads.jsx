@@ -365,6 +365,8 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
   const [paymentRef, setPaymentRef] = useState('');
   const [tourPromptOpen, setTourPromptOpen] = useState(false);
   const [sendLinkPromptOpen, setSendLinkPromptOpen] = useState(false);
+  const [formReceivedPromptOpen, setFormReceivedPromptOpen] = useState(false);
+  const [enrollPromptOpen, setEnrollPromptOpen] = useState(false);
 
   // Keyed on lead.id (not the lead object) so a background refresh of the
   // same lead — e.g. right after booking a tour — doesn't wipe out unsaved
@@ -377,6 +379,7 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
       setInterviewOpen(false); setInterviewDate(''); setInterviewTime(''); setInterviewCampusId(lead.campus_id || '');
       setPaymentOpen(false); setPaymentAmount(''); setPaymentMethod('bank_transfer'); setPaymentRef('');
       setTourPromptOpen(false); setSendLinkPromptOpen(false);
+      setFormReceivedPromptOpen(false); setEnrollPromptOpen(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lead?.id]);
@@ -519,11 +522,11 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
                 {lead.computed_stage !== 'enrolled' && !lead.has_application && lead.interview_outcome === 'passed' && (
                   <>
                     <Btn small variant="secondary" onClick={() => onSendFormLink(lead.id)}>📨 Send Application Link</Btn>
-                    <Btn small onClick={() => onMarkFormReceived(lead.id)}>📋 Mark Form Received (Register)</Btn>
+                    <Btn small onClick={() => setFormReceivedPromptOpen(true)}>📋 Mark Form Received (Register)</Btn>
                   </>
                 )}
                 {lead.computed_stage === 'form_filled' && (
-                  <Btn small onClick={() => onMarkEnrolled(lead.id)}>🎓 Mark as Enrolled</Btn>
+                  <Btn small onClick={() => setEnrollPromptOpen(true)}>🎓 Mark as Enrolled</Btn>
                 )}
                 {lead.computed_stage === 'enrolled' && (
                   paymentOpen ? (
@@ -578,6 +581,26 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <Btn variant="secondary" small onClick={() => setSendLinkPromptOpen(false)}>Later</Btn>
           <Btn small onClick={() => { onSendFormLink(lead.id); setSendLinkPromptOpen(false); }}>📨 Send Link</Btn>
+        </div>
+      </Modal>
+
+      <Modal open={formReceivedPromptOpen} onClose={() => setFormReceivedPromptOpen(false)} title="Mark Form Received" width={420}>
+        <p style={{ fontSize: 13, color: BRAND.silver, marginBottom: 16 }}>
+          Move {lead.child_name || 'this lead'} to Register — confirming the completed admission form has been received back from {lead.parent_name}?
+        </p>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <Btn variant="secondary" small onClick={() => setFormReceivedPromptOpen(false)}>Cancel</Btn>
+          <Btn small onClick={() => { onMarkFormReceived(lead.id); setFormReceivedPromptOpen(false); }}>📋 Confirm</Btn>
+        </div>
+      </Modal>
+
+      <Modal open={enrollPromptOpen} onClose={() => setEnrollPromptOpen(false)} title="Mark as Enrolled" width={420}>
+        <p style={{ fontSize: 13, color: BRAND.silver, marginBottom: 16 }}>
+          Move {lead.child_name || 'this lead'} to Enrolled? This sends {lead.parent_name} the admission offer and payment instructions.
+        </p>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <Btn variant="secondary" small onClick={() => setEnrollPromptOpen(false)}>Cancel</Btn>
+          <Btn small onClick={() => { onMarkEnrolled(lead.id); setEnrollPromptOpen(false); }}>🎓 Confirm</Btn>
         </div>
       </Modal>
     </div>
