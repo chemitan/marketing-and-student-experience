@@ -188,7 +188,8 @@ router.get('/dashboard', async (req, res) => {
         p
       ),
       db.query(
-        `SELECT source, COUNT(*) AS count
+        `SELECT source, COUNT(*) AS count,
+                COUNT(*) FILTER (WHERE computed_stage = 'admission_paid') AS conversions
          FROM marketing_leads ${cw} GROUP BY source ORDER BY count DESC`,
         p
       ),
@@ -203,7 +204,7 @@ router.get('/dashboard', async (req, res) => {
         `SELECT platform, SUM(followers) AS followers, SUM(reach) AS reach,
                 ROUND(AVG(engagement_rate),2) AS engagement
          FROM social_analytics
-         WHERE date >= CURRENT_DATE - INTERVAL '30 days' ${scope.isGlobal ? '' : 'AND campus_id = $1'}
+         WHERE date >= CURRENT_DATE - INTERVAL '30 days' ${scope.isGlobal ? '' : 'AND (campus_id = $1 OR campus_id IS NULL)'}
          GROUP BY platform`,
         p
       ),
@@ -425,9 +426,9 @@ router.post('/admission-form', requireRole(...MARKETING_ROLES), (req, res) => {
   });
 });
 
-// Resend the Ed Admin application link — it's already sent automatically when
-// the interview is marked passed; this is a manual fallback in case that
-// message didn't land.
+// Send the Ed Admin application link — triggered by staff confirming the
+// "send link?" popup shown right after marking an interview passed, or
+// resent manually later if the parent says the message didn't land.
 router.post('/leads/:id/send-form-link', requireRole(...MARKETING_ROLES), async (req, res) => {
   try {
     const scoped = await loadLeadForScope(req.params.id, req.scope);
@@ -454,6 +455,46 @@ router.post('/leads/:id/send-form-link', requireRole(...MARKETING_ROLES), async 
     res.json({ success: true });
   } catch (err) {
     return sendServerError(res, err);
+  }
+});
+
+// Manual fallback for the interview_booked → form_filled (Register) step —
+// staff confirm the parent sent the completed Ed Admin form back, rather than
+// waiting on the Ed Admin webhook (POST /api/webhooks/edadmin/application-submitted).
+// Same insert shape as that webhook (edadmin_ref stays NULL and gets backfilled
+// if/when the webhook does eventually fire — see its "alreadyRecorded" branch),
+// and mirrors it in sending no parent notification here either, since Ed Admin's
+// own site already confirms receipt to the parent when they submit.
+router.patch('/leads/:id/mark-form-received', requireRole(...MARKETING_ROLES), async (req, res) => {
+  try {
+    const { rows } = await db.query(
+      `SELECT id, campus_id, computed_stage,
+              EXISTS(SELECT 1 FROM admission_applications WHERE lead_id = marketing_leads.id) AS has_application,
+              (SELECT outcome FROM interview_bookings WHERE lead_id = marketing_leads.id ORDER BY created_at DESC LIMIT 1) AS interview_outcome
+       FROM marketing_leads WHERE id = $1`,
+      [req.params.id]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Lead not found.' });
+    const lead = rows[0];
+
+    if (lead.has_application || STAGE_COMPLETE.includes(lead.computed_stage))
+      return res.status(400).json({ error: 'This lead has already completed or does not need the admission form step.' });
+
+    if (lead.interview_outcome !== 'passed')
+      return res.status(400).json({ error: 'The lead must pass the interview before the admission form can be marked received.' });
+
+    // Fires trg_application_stage → moves the lead to 'form_filled' (Register).
+    await db.query(
+      `INSERT INTO admission_applications (lead_id, campus_id, submitted_at) VALUES ($1, $2, NOW())`,
+      [lead.id, lead.campus_id]
+    );
+
+    const { rows: scoreRows } = await db.query('SELECT compute_lead_score($1) AS score', [lead.id]);
+    await db.query('UPDATE marketing_leads SET lead_score = $1 WHERE id = $2', [scoreRows[0].score, lead.id]);
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -589,8 +630,8 @@ router.get('/interviews', async (req, res) => {
   }
 });
 
-// Book (or rebook, after a failed attempt) the admission interview — requires
-// the campus tour to already be done, matching the funnel order.
+// Book (or rebook, after a failed attempt) the admission interview. The
+// campus tour is optional — some families go straight to interview.
 router.post('/leads/:id/interviews', requireRole(...MARKETING_ROLES), async (req, res) => {
   const { interview_date, interview_time, campus_id } = req.body;
   if (!interview_date) return res.status(400).json({ error: 'Interview date is required.' });
@@ -601,15 +642,11 @@ router.post('/leads/:id/interviews', requireRole(...MARKETING_ROLES), async (req
     if (scoped === false) return res.status(403).json({ error: 'Lead is outside your campus scope.' });
 
     const { rows } = await db.query(
-      `SELECT id, campus_id, parent_name, child_name, parent_phone, parent_email, whatsapp_number,
-              EXISTS(SELECT 1 FROM tour_bookings WHERE lead_id = marketing_leads.id) AS has_tour
+      `SELECT id, campus_id, parent_name, child_name, parent_phone, parent_email, whatsapp_number
        FROM marketing_leads WHERE id = $1`,
       [req.params.id]
     );
     const lead = rows[0];
-
-    if (!lead.has_tour)
-      return res.status(400).json({ error: 'Book a campus tour before scheduling the interview.' });
 
     // Global heads can choose which campus hosts the interview; campus heads
     // are locked to their own campus regardless of what the request sends.
@@ -641,8 +678,10 @@ router.post('/leads/:id/interviews', requireRole(...MARKETING_ROLES), async (req
   }
 });
 
-// Grade the interview pass/fail — parent is notified either way. Failing does
-// not end the funnel; staff can call the booking route again to rebook.
+// Grade the interview pass/fail. Failing does not end the funnel; staff can
+// call the booking route again to rebook. Passing no longer auto-sends the
+// Ed Admin link — staff confirm via the "send link?" popup shown right after
+// this call, which then hits POST /leads/:id/send-form-link.
 router.patch('/interviews/:id/outcome', requireRole(...MARKETING_ROLES), async (req, res) => {
   const { outcome, notes } = req.body;
   if (!['passed', 'failed'].includes(outcome))
@@ -661,23 +700,23 @@ router.patch('/interviews/:id/outcome', requireRole(...MARKETING_ROLES), async (
     if (!rows.length) return res.status(404).json({ error: 'Interview not found.' });
     const booking = rows[0];
 
-    const { rows: leadRows } = await db.query(
-      'SELECT id, parent_name, child_name, parent_phone, parent_email, whatsapp_number FROM marketing_leads WHERE id = $1',
-      [booking.lead_id]
-    );
-    const lead = leadRows[0];
-    if (lead && outcome === 'passed') {
-      await sendApplicationLink(lead);
-    } else if (lead) {
-      const message = `Dear ${lead.parent_name}, thank you for attending the admission interview for ${lead.child_name || 'your child'} at Silverleaf Academy. They did not pass this time — our admissions team will be in touch to discuss next steps.`;
-      if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message, fallbackPhone: lead.parent_phone });
-      else if (lead.parent_phone) sendSMS({ phone: lead.parent_phone, message });
-      if (lead.parent_email) {
-        sendEmail({
-          to: lead.parent_email,
-          subject: 'Interview Result — Silverleaf Academy',
-          html: `<p>${escapeHtml(message)}</p>`,
-        });
+    if (outcome === 'failed') {
+      const { rows: leadRows } = await db.query(
+        'SELECT id, parent_name, child_name, parent_phone, parent_email, whatsapp_number FROM marketing_leads WHERE id = $1',
+        [booking.lead_id]
+      );
+      const lead = leadRows[0];
+      if (lead) {
+        const message = `Dear ${lead.parent_name}, thank you for attending the admission interview for ${lead.child_name || 'your child'} at Silverleaf Academy. They did not pass this time — one of our staff will call you shortly to discuss next steps.`;
+        if (lead.whatsapp_number) sendWhatsApp({ phone: lead.whatsapp_number, message, fallbackPhone: lead.parent_phone });
+        else if (lead.parent_phone) sendSMS({ phone: lead.parent_phone, message });
+        if (lead.parent_email) {
+          sendEmail({
+            to: lead.parent_email,
+            subject: 'Interview Result — Silverleaf Academy',
+            html: `<p>${escapeHtml(message)}</p>`,
+          });
+        }
       }
     }
 
@@ -843,7 +882,7 @@ router.get('/social', async (req, res) => {
 
   let params = [fromStr];
   let conds  = ['date >= $1'];
-  if (!scope.isGlobal) { params.push(scope.campusId); conds.push(`campus_id = $${params.length}`); }
+  if (!scope.isGlobal) { params.push(scope.campusId); conds.push(`(campus_id = $${params.length} OR campus_id IS NULL)`); }
   if (platform)        { params.push(platform);        conds.push(`platform = $${params.length}`); }
 
   try {

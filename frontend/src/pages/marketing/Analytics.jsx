@@ -1,9 +1,10 @@
 // Marketing Analytics, Calendar, Team, Reports, Profile
 
 import { useEffect, useState } from 'react';
-import { Plus, ChevronLeft, ChevronRight, UserPlus, BarChart2 } from 'lucide-react';
+import { Plus, ChevronLeft, ChevronRight, UserPlus, BarChart2, Share2 } from 'lucide-react';
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import api from '../../utils/api';
+import { getCampuses } from '../../utils/referenceData';
 import Layout from '../../components/shared/Layout';
 import { Section, PageHeader, PeriodToggle, Spinner, Modal, Field, Input, Select, Btn, Table, Badge, ExportMenu } from '../../components/shared/UI';
 import ProfileBase from '../../components/shared/ProfileBase';
@@ -13,17 +14,63 @@ import { BRAND } from '../../theme';
 // Loaded on demand (not statically) — jsPDF/xlsx/docx are ~1MB combined, and most
 // visits to this page never click Export.
 
+// Fixed brand colors for the platforms we know about; anything unrecognized
+// (a newly-connected channel, say) still gets a color, just cycled from the
+// fallback list instead of dropped.
+const PLATFORM_COLORS = {
+  facebook: '#1877F2', instagram: '#E1306C', tiktok: '#111111', twitter: '#1DA1F2',
+  youtube: '#FF0000', linkedin: '#0A66C2', pinterest: '#E60023', google_business: BRAND.gold,
+};
+const PLATFORM_COLOR_FALLBACK = [BRAND.electricBlue, BRAND.gold, '#16a085', BRAND.lightBlue, BRAND.silver];
+function platformColor(platform, i) {
+  return PLATFORM_COLORS[platform] || PLATFORM_COLOR_FALLBACK[i % PLATFORM_COLOR_FALLBACK.length];
+}
+
 // ── ANALYTICS ─────────────────────────────────────────────────
 export function Analytics() {
   const [data, setData]     = useState(null);
+  const [social, setSocial] = useState([]);
   const [period, setPeriod] = useState('monthly');
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => { api.get(`/marketing/analytics?period=${period}`).then(r => { setData(r.data); setLoading(false); }).catch(() => toast.error('Failed to load.')); }, [period]);
+  useEffect(() => {
+    Promise.all([
+      api.get(`/marketing/analytics?period=${period}`),
+      api.get(`/marketing/social?period=${period}`),
+    ]).then(([a, s]) => { setData(a.data); setSocial(s.data || []); setLoading(false); })
+      .catch(() => toast.error('Failed to load.'));
+  }, [period]);
 
   if (loading) return <Layout module="marketing"><Spinner /></Layout>;
 
   const conv = data?.conversion || {};
+  const platforms = [...new Set(social.map(r => r.platform))];
+
+  // social rows come one-per-platform-per-day; reshape into one row per date
+  // with per-platform reach/impressions columns so recharts can draw a
+  // separate line per platform on a shared timeline.
+  const socialTrendByDate = {};
+  for (const r of social) {
+    const d = r.date?.slice(0, 10);
+    if (!d) continue;
+    (socialTrendByDate[d] ||= { date: d })[`${r.platform}_reach`] = parseInt(r.reach || 0);
+    socialTrendByDate[d][`${r.platform}_impressions`] = parseInt(r.impressions || 0);
+  }
+  const socialTrend = Object.values(socialTrendByDate).sort((a, b) => a.date.localeCompare(b.date));
+
+  // social rows are ORDER BY date DESC from the API, so the first row seen
+  // per platform below is its most recent — that's what we want for followers.
+  const socialBreakdown = platforms.map(platform => {
+    const rows = social.filter(r => r.platform === platform);
+    return {
+      platform,
+      followers: parseInt(rows[0]?.followers || 0),
+      reach: rows.reduce((sum, r) => sum + parseInt(r.reach || 0), 0),
+      impressions: rows.reduce((sum, r) => sum + parseInt(r.impressions || 0), 0),
+      posts: rows.reduce((sum, r) => sum + parseInt(r.posts_count || 0), 0),
+      engagement: rows.length ? (rows.reduce((sum, r) => sum + parseFloat(r.engagement_rate || 0), 0) / rows.length).toFixed(2) : '0.00',
+    };
+  });
   const total = parseInt(conv.total_leads || 0);
   const funnelSteps = [
     { name: 'Interested Lead', value: total, fill: BRAND.electricBlue },
@@ -87,6 +134,52 @@ export function Analytics() {
             <Line type="monotone" dataKey="paid" stroke={BRAND.gold} name="Admission Paid" strokeWidth={2} dot={false}/>
           </LineChart>
         </ResponsiveContainer>
+      </Section>
+
+      <Section title="Social Media Performance">
+        {platforms.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: 40, color: BRAND.silver, fontSize: 14 }}>
+            <Share2 size={32} style={{ marginBottom: 8, opacity: 0.4 }}/>
+            <div>No social data yet — connect Buffer or add manual data</div>
+          </div>
+        ) : (
+          <>
+            {/* Per-platform totals for the selected period */}
+            <div style={{ display: 'grid', gridTemplateColumns: `repeat(${platforms.length}, 1fr)`, gap: 12, marginBottom: 20 }}>
+              {socialBreakdown.map((s, i) => (
+                <div key={s.platform} style={{ background: `${BRAND.silver}0D`, borderRadius: 10, padding: '12px 14px', borderTop: `3px solid ${platformColor(s.platform, i)}` }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+                    <div style={{ width: 8, height: 8, borderRadius: '50%', background: platformColor(s.platform, i) }}/>
+                    <span style={{ fontSize: 13, fontWeight: 700, color: BRAND.black, textTransform: 'capitalize' }}>{s.platform.replace(/_/g,' ')}</span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, fontSize: 11, color: BRAND.silver }}>
+                    <div><strong style={{ color: BRAND.black, fontSize: 14 }}>{s.followers.toLocaleString()}</strong><br/>Followers</div>
+                    <div><strong style={{ color: BRAND.black, fontSize: 14 }}>{s.reach.toLocaleString()}</strong><br/>Reach</div>
+                    <div><strong style={{ color: BRAND.black, fontSize: 14 }}>{s.impressions.toLocaleString()}</strong><br/>Impressions</div>
+                    <div><strong style={{ color: BRAND.black, fontSize: 14 }}>{s.engagement}%</strong><br/>Eng. Rate</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Daily reach (solid) and impressions (dashed) per platform */}
+            <ResponsiveContainer width="100%" height={240}>
+              <LineChart data={socialTrend}>
+                <CartesianGrid strokeDasharray="3 3" stroke={`${BRAND.silver}26`}/>
+                <XAxis dataKey="date" tick={{ fontSize: 11 }} tickFormatter={v => v ? new Date(v).toLocaleDateString('en-GB',{day:'2-digit',month:'short'}) : ''}/>
+                <YAxis tick={{ fontSize: 11 }}/>
+                <Tooltip labelFormatter={v => new Date(v).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})}/>
+                <Legend/>
+                {platforms.map((p, i) => (
+                  <Line key={`${p}_reach`} type="monotone" dataKey={`${p}_reach`} stroke={platformColor(p, i)} name={`${p.replace(/_/g,' ')} reach`} strokeWidth={2} dot={false}/>
+                ))}
+                {platforms.map((p, i) => (
+                  <Line key={`${p}_impressions`} type="monotone" dataKey={`${p}_impressions`} stroke={platformColor(p, i)} strokeDasharray="4 3" name={`${p.replace(/_/g,' ')} impressions`} strokeWidth={1.5} dot={false}/>
+                ))}
+              </LineChart>
+            </ResponsiveContainer>
+          </>
+        )}
       </Section>
     </Layout>
   );
@@ -193,7 +286,7 @@ export function Team() {
 
   useEffect(() => {
     api.get('/admin/users').then(r => setUsers(r.data)).catch(() => {});
-    api.get('/admin/campuses').then(r => setCampuses(r.data)).catch(() => {});
+    getCampuses().then(setCampuses).catch(() => {});
   }, []);
 
   async function addUser(e) {

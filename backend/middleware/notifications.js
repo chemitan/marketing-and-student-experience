@@ -50,28 +50,26 @@ async function sendSMS({ phone, message }) {
   }
 }
 
-// ── WhatsApp (Africa's Talking WhatsApp/Chat API) ──────────────
-// If WA is not configured, optionally fall back to SMS via fallbackPhone.
+// ── WhatsApp (Twilio) ──────────────────────────────────────────
+// If WA is not configured (or the send fails), optionally fall back to SMS via fallbackPhone.
 async function sendWhatsApp({ phone, message, fallbackPhone }) {
-  if (!process.env.AT_API_KEY || !process.env.AT_WA_NUMBER) {
-    console.log(`💬 WhatsApp (dev — no AT_API_KEY/AT_WA_NUMBER): ${phone} → ${message.slice(0, 50)}`);
+  if (!process.env.TWILIO_ACCOUNT_SID || !process.env.TWILIO_AUTH_TOKEN || !process.env.TWILIO_WHATSAPP_NUMBER) {
+    console.log(`💬 WhatsApp (dev — no TWILIO_ACCOUNT_SID/AUTH_TOKEN/WHATSAPP_NUMBER): ${phone} → ${message.slice(0, 50)}`);
     if (fallbackPhone) return sendSMS({ phone: fallbackPhone, message });
     return false;
   }
   try {
-    const axios = require('axios');
-    const { data } = await axios.post('https://chat.africastalking.com/whatsapp/message/send', {
-      username:    process.env.AT_USERNAME,
-      waNumber:    process.env.AT_WA_NUMBER,
-      phoneNumber: phone,
-      body: { message },
-    }, {
-      headers: { apiKey: process.env.AT_API_KEY, 'Content-Type': 'application/json' },
+    const twilio = require('twilio');
+    const client = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
+    const sent = await client.messages.create({
+      from: `whatsapp:${process.env.TWILIO_WHATSAPP_NUMBER}`,
+      to:   `whatsapp:${phone}`,
+      body: message,
     });
-    console.log(`💬 WhatsApp sent to ${phone}`, data);
+    console.log(`💬 WhatsApp sent to ${phone}`, sent.sid);
     return true;
   } catch (err) {
-    console.error('WhatsApp error:', err.response?.data || err.message);
+    console.error('WhatsApp error:', err.message);
     if (fallbackPhone) return sendSMS({ phone: fallbackPhone, message });
     return false;
   }

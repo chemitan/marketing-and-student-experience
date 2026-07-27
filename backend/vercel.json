@@ -11,6 +11,7 @@
     { "source": "/api/webhooks/:path*", "destination": "/api/index" }
   ],
   "crons": [
+    { "path": "/api/cron/social-sync", "schedule": "0 5 * * *" },
     { "path": "/api/cron/stale-leads", "schedule": "0 7 * * *" },
     { "path": "/api/cron/dead-leads", "schedule": "0 7 * * *" },
     { "path": "/api/cron/drug-expiry", "schedule": "0 6 * * *" },

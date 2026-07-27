@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { useAuthStore } from './store/authStore';
+import useIdleLogout from './hooks/useIdleLogout';
 
 // Auth — kept eager so the very first paint (login) isn't waiting on a lazy chunk
 import Login          from './pages/Login';
@@ -51,6 +52,11 @@ const MKT  = ['global_marketing_head', 'campus_marketing_head'];
 const SE   = ['global_student_exp_head', 'campus_student_exp_head'];
 const DISP = ['nurse', 'global_student_exp_head', 'campus_student_exp_head'];
 
+function IdleLogout() {
+  useIdleLogout();
+  return null;
+}
+
 export default function App() {
   const { user, mustChangePassword, hasAnyRole } = useAuthStore();
 
@@ -66,6 +72,7 @@ export default function App() {
   return (
     <BrowserRouter>
       <Toaster position="top-right" toastOptions={{ duration: 4000 }} />
+      <IdleLogout />
       <Suspense fallback={null}>
         <Routes>
           <Route path="/"      element={<Navigate to={defaultRedirect()} replace />} />

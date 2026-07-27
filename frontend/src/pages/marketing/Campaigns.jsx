@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Plus, Radio, MapPin, Instagram, TrendingUp, DollarSign } from 'lucide-react';
 import api from '../../utils/api';
+import { getCampuses, getCampaigns, invalidateCampaigns } from '../../utils/referenceData';
 import Layout from '../../components/shared/Layout';
 import { Section, PageHeader, Badge, Btn, Field, Input, Select, Textarea, Modal, Empty, Spinner } from '../../components/shared/UI';
 import toast from 'react-hot-toast';
@@ -92,8 +93,8 @@ export default function Campaigns() {
 
   async function fetchAll() {
     try {
-      const [c, camp] = await Promise.all([api.get('/marketing/campaigns'), api.get('/admin/campuses')]);
-      setCampaigns(c.data); setCampuses(camp.data);
+      const [c, camp] = await Promise.all([getCampaigns(), getCampuses()]);
+      setCampaigns(c); setCampuses(camp);
     } catch { toast.error('Failed to load campaigns.'); }
     finally { setLoading(false); }
   }
@@ -112,6 +113,7 @@ export default function Campaigns() {
       toast.success(editing ? 'Campaign updated.' : 'Campaign created.');
       setAddOpen(false); setEditing(null);
       setForm({ name:'', type:'radio', description:'', start_date:'', end_date:'', budget:'', campus_id:'', station_name:'', air_times:'', location_desc:'', platform:'facebook', status:'active' });
+      invalidateCampaigns();
       fetchAll();
     } catch (err) { toast.error(err.response?.data?.error || 'Failed to save.'); }
   }

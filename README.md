@@ -29,7 +29,7 @@ The `devops/` Docker Compose setup is legacy from before this migration — it d
 **External integrations:**
 - Email: Nodemailer (SMTP)
 - SMS / WhatsApp: Africa's Talking
-- Social analytics: Puffer (webhook)
+- Social analytics: Puffer (webhook, push) and Buffer (daily cron, pull — see `backend/lib/buffer.js`)
 - Ed Admin: webhook handoff on enrolment confirmed
 
 ---
@@ -407,6 +407,7 @@ Configured in `backend/vercel.json`; each hits a protected `/api/cron/*` route (
 
 | Schedule | Route | Job |
 |----------|-------|-----|
+| `0 5 * * *` | `/api/cron/social-sync` | Pull yesterday's Buffer post activity (reach, engagement, followers) into `social_analytics` |
 | `0 7 * * *` | `/api/cron/stale-leads` | Create follow-up tasks for stale leads (>7 days no movement) |
 | `0 7 * * *` | `/api/cron/dead-leads` | Mark Interested Leads dormant 90+ days as Dead Lead |
 | `0 6 * * *` | `/api/cron/drug-expiry` | Check drug expiry — alert nurses for items ≤30 days |

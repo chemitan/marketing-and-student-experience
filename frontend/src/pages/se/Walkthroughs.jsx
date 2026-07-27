@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Plus, Shield, AlertTriangle, FileText, UserPlus, BarChart2, ChevronLeft, ChevronRight } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import api from '../../utils/api';
+import { getCampuses } from '../../utils/referenceData';
 import Layout from '../../components/shared/Layout';
 import { PageHeader, Btn, Badge, Modal, Field, Input, Select, Textarea, Table, Section, KpiCard, Spinner, PeriodToggle, Empty, StudentPicker, CampusField, ExportMenu } from '../../components/shared/UI';
 import ProfileBase from '../../components/shared/ProfileBase';
@@ -449,7 +450,7 @@ export function SETeam() {
   const [addOpen, setAddOpen] = useState(false);
   const [form, setForm] = useState({ name:'', email:'', role:'campus_student_exp_head', campus_id:'' });
 
-  useEffect(() => { api.get('/admin/users').then(r=>setUsers(r.data)); api.get('/admin/campuses').then(r=>setCampuses(r.data)); }, []);
+  useEffect(() => { api.get('/admin/users').then(r=>setUsers(r.data)); getCampuses().then(setCampuses); }, []);
 
   async function addUser(e) {
     e.preventDefault();

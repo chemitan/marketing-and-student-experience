@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Plus, Search, Phone, Mail, Clock, X, ChevronDown, ChevronRight } from 'lucide-react';
 import api from '../../utils/api';
+import { getCampuses, getCampaigns } from '../../utils/referenceData';
 import Layout from '../../components/shared/Layout';
 import { Modal, Badge, Btn, Field, Input, Select, Textarea, PageHeader, Empty, Spinner } from '../../components/shared/UI';
 import toast from 'react-hot-toast';
@@ -18,6 +19,9 @@ const STAGES = [
 ];
 
 const SOURCES = ['walk_in','phone_call','social_media','referral','radio_campaign','billboard','online_form','whatsapp','open_day','partner_school','other'];
+
+// Digits only, plus an optional leading "+" for the country code.
+const sanitizePhone = v => (v.trim().startsWith('+') ? '+' : '') + v.replace(/\D/g, '');
 
 function ScoreDot({ score }) {
   const color = score >= 70 ? '#27ae60' : score >= 40 ? '#f39c12' : '#e74c3c';
@@ -74,18 +78,27 @@ export default function Leads() {
 
   useEffect(() => { fetchAll(); fetchAdmissionForm(); }, []);
 
+  // Keep the open drawer in sync with the latest fetch (e.g. right after a
+  // tour/interview booking flips has_tour/has_interview/computed_stage) —
+  // without this, the drawer would keep showing pre-action state until closed.
+  useEffect(() => {
+    if (!selected) return;
+    const fresh = [...leads, ...declined].find(l => l.id === selected.id);
+    if (fresh && fresh !== selected) setSelected(fresh);
+  }, [leads, declined]);
+
   async function fetchAll() {
     try {
-      const [leadsRes, campRes, campRes2] = await Promise.all([
+      const [leadsRes, campusesData, campaignsData] = await Promise.all([
         api.get('/marketing/leads?limit=500'),
-        api.get('/admin/campuses'),
-        api.get('/marketing/campaigns'),
+        getCampuses(),
+        getCampaigns(),
       ]);
       const all = leadsRes.data.data || [];
       setLeads(all.filter(l => !['declined','lapsed'].includes(l.computed_stage)));
       setDeclined(all.filter(l => ['declined','lapsed'].includes(l.computed_stage)));
-      setCampuses(campRes.data);
-      setCampaigns(campRes2.data);
+      setCampuses(campusesData);
+      setCampaigns(campaignsData);
     } catch { toast.error('Failed to load leads.'); }
     finally { setLoading(false); }
   }
@@ -141,7 +154,8 @@ export default function Leads() {
       });
       toast.success('Tour booked — parent notified by email/WhatsApp.');
       fetchAll();
-    } catch (err) { toast.error(err.response?.data?.error || 'Failed to book tour.'); }
+      return true;
+    } catch (err) { toast.error(err.response?.data?.error || 'Failed to book tour.'); return false; }
   }
 
   async function bookInterview(lead, interview_date, interview_time, campus_id) {
@@ -155,16 +169,25 @@ export default function Leads() {
   async function interviewOutcome(interviewId, outcome) {
     try {
       await api.patch(`/marketing/interviews/${interviewId}/outcome`, { outcome });
-      toast.success(outcome === 'passed' ? 'Marked as passed — parent sent the Ed Admin application link.' : 'Marked as failed — parent notified.');
+      toast.success(outcome === 'passed' ? 'Interview marked as passed.' : 'Marked as failed — parent notified, follow up by phone.');
       fetchAll();
-    } catch (err) { toast.error(err.response?.data?.error || 'Failed to record interview outcome.'); }
+      return true;
+    } catch (err) { toast.error(err.response?.data?.error || 'Failed to record interview outcome.'); return false; }
   }
 
   async function sendFormLink(id) {
     try {
       await api.post(`/marketing/leads/${id}/send-form-link`);
-      toast.success('Ed Admin application link resent to the parent.');
+      toast.success('Ed Admin application link sent to the parent.');
     } catch (err) { toast.error(err.response?.data?.error || 'Failed to send the application link.'); }
+  }
+
+  async function markFormReceived(id) {
+    try {
+      await api.patch(`/marketing/leads/${id}/mark-form-received`);
+      toast.success('Lead moved to Register — admission form marked received.');
+      fetchAll();
+    } catch (err) { toast.error(err.response?.data?.error || 'Failed to mark the form as received.'); }
   }
 
   async function markEnrolled(id) {
@@ -280,9 +303,9 @@ export default function Leads() {
         <form onSubmit={saveLead}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <Field label="Parent Name" required><Input value={newLead.parent_name} onChange={e => setNewLead(f=>({...f,parent_name:e.target.value}))} required /></Field>
-            <Field label="Phone Number"><Input value={newLead.parent_phone} onChange={e => setNewLead(f=>({...f,parent_phone:e.target.value}))} /></Field>
+            <Field label="Phone Number"><Input type="tel" inputMode="numeric" value={newLead.parent_phone} onChange={e => setNewLead(f=>({...f,parent_phone:sanitizePhone(e.target.value)}))} /></Field>
             <Field label="Email"><Input type="email" value={newLead.parent_email} onChange={e => setNewLead(f=>({...f,parent_email:e.target.value}))} /></Field>
-            <Field label="WhatsApp Number"><Input value={newLead.whatsapp_number} onChange={e => setNewLead(f=>({...f,whatsapp_number:e.target.value}))} /></Field>
+            <Field label="WhatsApp Number"><Input type="tel" inputMode="numeric" value={newLead.whatsapp_number} onChange={e => setNewLead(f=>({...f,whatsapp_number:sanitizePhone(e.target.value)}))} /></Field>
             <Field label="Child Name"><Input value={newLead.child_name} onChange={e => setNewLead(f=>({...f,child_name:e.target.value}))} /></Field>
             <Field label="Child Age"><Input type="number" value={newLead.child_age} onChange={e => setNewLead(f=>({...f,child_age:e.target.value}))} /></Field>
             <Field label="Interested Class"><Input value={newLead.interested_class} onChange={e => setNewLead(f=>({...f,interested_class:e.target.value}))} /></Field>
@@ -321,12 +344,12 @@ export default function Leads() {
       </Modal>
 
       {/* Lead Detail Drawer */}
-      <LeadDrawer lead={selected} campuses={campuses} isGlobal={!user?.campusId} onClose={() => setSelected(null)} onUpdate={updateLead} onDecline={declineLead} onBookTour={bookTour} onBookInterview={bookInterview} onInterviewOutcome={interviewOutcome} onSendFormLink={sendFormLink} onMarkEnrolled={markEnrolled} onRecordPayment={recordPayment} />
+      <LeadDrawer lead={selected} campuses={campuses} isGlobal={!user?.campusId} onClose={() => setSelected(null)} onUpdate={updateLead} onDecline={declineLead} onBookTour={bookTour} onBookInterview={bookInterview} onInterviewOutcome={interviewOutcome} onSendFormLink={sendFormLink} onMarkFormReceived={markFormReceived} onMarkEnrolled={markEnrolled} onRecordPayment={recordPayment} />
     </Layout>
   );
 }
 
-function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, onBookTour, onBookInterview, onInterviewOutcome, onSendFormLink, onMarkEnrolled, onRecordPayment }) {
+function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, onBookTour, onBookInterview, onInterviewOutcome, onSendFormLink, onMarkFormReceived, onMarkEnrolled, onRecordPayment }) {
   const [notes, setNotes]   = useState('');
   const [followUp, setFollowUp] = useState('');
   const [tourOpen, setTourOpen] = useState(false);
@@ -340,15 +363,23 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('bank_transfer');
   const [paymentRef, setPaymentRef] = useState('');
+  const [tourPromptOpen, setTourPromptOpen] = useState(false);
+  const [sendLinkPromptOpen, setSendLinkPromptOpen] = useState(false);
 
+  // Keyed on lead.id (not the lead object) so a background refresh of the
+  // same lead — e.g. right after booking a tour — doesn't wipe out unsaved
+  // notes or slam shut a popup we just opened. Switching to a different lead
+  // still resets everything below.
   useEffect(() => {
     if (lead) {
       setNotes(lead.notes || ''); setFollowUp(lead.follow_up_date?.slice(0,10) || '');
       setTourOpen(false); setTourDate(''); setTourTime('');
       setInterviewOpen(false); setInterviewDate(''); setInterviewTime(''); setInterviewCampusId(lead.campus_id || '');
       setPaymentOpen(false); setPaymentAmount(''); setPaymentMethod('bank_transfer'); setPaymentRef('');
+      setTourPromptOpen(false); setSendLinkPromptOpen(false);
     }
-  }, [lead]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lead?.id]);
 
   if (!lead) return null;
 
@@ -360,9 +391,13 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
     { label: 'Admission Paid',  done: lead.has_payment, date: null },
   ];
 
-  // Can (re)book: tour done, and either no interview yet or the latest one failed.
-  const canBookInterview = lead.has_tour && (!lead.has_interview || lead.interview_outcome === 'failed');
+  // A campus tour is optional — some families go straight to interview. Can
+  // (re)book as long as there's no interview yet, or the latest one failed.
+  const canBookInterview = !lead.has_interview || lead.interview_outcome === 'failed';
+  const canBookTour      = !lead.has_tour && !lead.has_interview;
   const awaitingOutcome  = lead.has_interview && lead.interview_outcome === 'pending';
+  // Neither step taken yet — this is the "tour or interview?" choice point.
+  const showingChoice = canBookTour;
 
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 200, display: 'flex' }}>
@@ -422,8 +457,13 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
           {!['admission_paid', 'declined', 'lapsed', 'dead_lead'].includes(lead.computed_stage) && (
             <div style={{ marginBottom: 20 }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: BRAND.silver, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 8 }}>Move Stage</div>
+              {showingChoice && (
+                <div style={{ fontSize: 12, color: BRAND.silver, marginBottom: 8, fontStyle: 'italic' }}>
+                  Does this family need a campus tour, or go straight to interview?
+                </div>
+              )}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {lead.computed_stage !== 'enrolled' && !lead.has_tour && (
+                {lead.computed_stage !== 'enrolled' && canBookTour && (
                   tourOpen ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, background: `${BRAND.silver}10`, padding: 10, borderRadius: 8 }}>
                       <div style={{ display: 'flex', gap: 8 }}>
@@ -433,7 +473,12 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
                           style={{ flex: 1, padding: '8px 10px', border: `1.5px solid ${BRAND.silver}40`, borderRadius: 7, fontSize: 13 }}/>
                       </div>
                       <div style={{ display: 'flex', gap: 8 }}>
-                        <Btn small onClick={() => { if (!tourDate) { toast.error('Pick a tour date.'); return; } onBookTour(lead, tourDate, tourTime); setTourOpen(false); }}>Confirm Tour</Btn>
+                        <Btn small onClick={async () => {
+                          if (!tourDate) { toast.error('Pick a tour date.'); return; }
+                          const ok = await onBookTour(lead, tourDate, tourTime);
+                          setTourOpen(false);
+                          if (ok) setTourPromptOpen(true);
+                        }}>Confirm Tour</Btn>
                         <Btn variant="secondary" small onClick={() => setTourOpen(false)}>Cancel</Btn>
                       </div>
                     </div>
@@ -467,12 +512,15 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
                 )}
                 {awaitingOutcome && (
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <Btn small onClick={() => onInterviewOutcome(lead.interview_id, 'passed')}>✅ Mark Interview Passed</Btn>
+                    <Btn small onClick={async () => { if (await onInterviewOutcome(lead.interview_id, 'passed')) setSendLinkPromptOpen(true); }}>✅ Mark Interview Passed</Btn>
                     <Btn small variant="danger" onClick={() => onInterviewOutcome(lead.interview_id, 'failed')}>❌ Mark Interview Failed</Btn>
                   </div>
                 )}
                 {lead.computed_stage !== 'enrolled' && !lead.has_application && lead.interview_outcome === 'passed' && (
-                  <Btn small variant="secondary" onClick={() => onSendFormLink(lead.id)}>📨 Resend Application Link</Btn>
+                  <>
+                    <Btn small variant="secondary" onClick={() => onSendFormLink(lead.id)}>📨 Send Application Link</Btn>
+                    <Btn small onClick={() => onMarkFormReceived(lead.id)}>📋 Mark Form Received (Register)</Btn>
+                  </>
                 )}
                 {lead.computed_stage === 'form_filled' && (
                   <Btn small onClick={() => onMarkEnrolled(lead.id)}>🎓 Mark as Enrolled</Btn>
@@ -512,6 +560,26 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
           </div>
         </div>
       </div>
+
+      <Modal open={tourPromptOpen} onClose={() => setTourPromptOpen(false)} title="Tour Booked" width={420}>
+        <p style={{ fontSize: 13, color: BRAND.silver, marginBottom: 16 }}>
+          Would you like to schedule the admission interview for {lead.child_name || 'this child'} now?
+        </p>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <Btn variant="secondary" small onClick={() => setTourPromptOpen(false)}>Later</Btn>
+          <Btn small onClick={() => { setTourPromptOpen(false); setInterviewOpen(true); }}>🎤 Book Interview</Btn>
+        </div>
+      </Modal>
+
+      <Modal open={sendLinkPromptOpen} onClose={() => setSendLinkPromptOpen(false)} title="Interview Passed" width={420}>
+        <p style={{ fontSize: 13, color: BRAND.silver, marginBottom: 16 }}>
+          Send the Ed Admin online application link to {lead.parent_name} now?
+        </p>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <Btn variant="secondary" small onClick={() => setSendLinkPromptOpen(false)}>Later</Btn>
+          <Btn small onClick={() => { onSendFormLink(lead.id); setSendLinkPromptOpen(false); }}>📨 Send Link</Btn>
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import api from '../../utils/api';
+import { getCampuses } from '../../utils/referenceData';
 import { useAuthStore } from '../../store/authStore';
 import { BRAND } from '../../theme';
 
@@ -245,7 +246,7 @@ export function CampusField({ value, onChange, required = true }) {
   const [campuses, setCampuses] = useState([]);
 
   useEffect(() => {
-    if (!user?.campusId) api.get('/admin/campuses').then(r => setCampuses(r.data)).catch(() => {});
+    if (!user?.campusId) getCampuses().then(setCampuses).catch(() => {});
   }, [user?.campusId]);
 
   if (user?.campusId) return null;

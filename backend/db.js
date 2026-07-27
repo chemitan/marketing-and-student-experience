@@ -16,14 +16,41 @@ const pool = new Pool({
   ssl: needsSsl ? { rejectUnauthorized: false } : false,
   max: process.env.NODE_ENV === 'production' ? 3 : 20,
   idleTimeoutMillis: 30000,
+  // Plain latency/jitter on a long-haul link (e.g. eu-central-1 pooler) can be enough
+  // to time out a connection attempt that would've succeeded a moment later.
   connectionTimeoutMillis: 10000,
+  // TCP keepalive so idle connections get probed instead of silently dying on a
+  // NAT/firewall along the path — the ECONNRESET / "Connection terminated" errors
+  // handled by query()'s retry below are usually this, not the DB actually restarting.
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 10000,
 });
 
 pool.on('error', (err) => {
   console.error('Unexpected DB client error:', err);
 });
 
+// The Supabase pooler occasionally drops an idle connection from under us
+// (ECONNRESET / "Connection terminated unexpectedly") — a network blip, not
+// a bad query. One retry on a fresh connection clears it without surfacing
+// a 500 to the user for something that isn't actually an error.
+const RETRYABLE_CONNECTION_ERROR = /ECONNRESET|Connection terminated/i;
+
+async function query(text, params, _retried = false) {
+  try {
+    return await pool.query(text, params);
+  } catch (err) {
+    if (!_retried && RETRYABLE_CONNECTION_ERROR.test(err.message)) {
+      // Brief pause before the retry — an immediate re-attempt on the same
+      // congested path tends to fail the same way it just did.
+      await new Promise(r => setTimeout(r, 300));
+      return query(text, params, true);
+    }
+    throw err;
+  }
+}
+
 module.exports = {
-  query: (text, params) => pool.query(text, params),
+  query,
   getClient: () => pool.connect(),
 };

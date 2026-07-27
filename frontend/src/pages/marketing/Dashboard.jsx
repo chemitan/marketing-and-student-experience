@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
+  BarChart, Bar, LineChart, Line, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts';
 import { Users, TrendingUp, DollarSign, Megaphone, ArrowRight, Radio, MapPin, Instagram } from 'lucide-react';
@@ -13,7 +13,6 @@ import { BRAND } from '../../theme';
 const C = { navy: BRAND.black, gold: BRAND.gold, blue: BRAND.electricBlue, green: '#27ae60', red: '#e74c3c', purple: BRAND.lightBlue, teal: '#16a085', orange: '#e67e22' };
 const FUNNEL_COLORS = { interested_lead: '#3498db', dead_lead: '#7f8c8d', tour_booked: '#f39c12', interview_booked: '#16a085', form_filled: '#8e44ad', enrolled: '#27ae60', admission_paid: '#c9a84c', declined: '#e74c3c', lapsed: '#95a5a6' };
 const FUNNEL_LABELS = { interested_lead: 'Interested Leads', dead_lead: 'Dead Lead', tour_booked: 'Tour Booked', interview_booked: 'Interview', form_filled: 'Register', enrolled: 'Enrolled', admission_paid: 'Admission Paid', declined: 'Declined', lapsed: 'Lapsed' };
-const SOURCE_COLORS = [BRAND.electricBlue, BRAND.gold, BRAND.lightBlue, BRAND.silver, BRAND.electricBlue, BRAND.gold, BRAND.lightBlue, BRAND.silver];
 
 const PERIODS = ['daily','weekly','monthly','yearly'];
 
@@ -134,14 +133,17 @@ export default function MarketingDashboard() {
           </ResponsiveContainer>
         </Section>
 
-        <Section title="Lead Sources">
+        <Section title="Lead Source Performance">
           <ResponsiveContainer width="100%" height={220}>
-            <PieChart>
-              <Pie data={sources} dataKey="count" nameKey="source" cx="50%" cy="50%" outerRadius={80} label={({ source, percent }) => `${source?.replace('_',' ')} ${(percent*100).toFixed(0)}%`} labelLine={false}>
-                {sources.map((_, i) => <Cell key={i} fill={SOURCE_COLORS[i % SOURCE_COLORS.length]}/>)}
-              </Pie>
+            <BarChart data={sources} margin={{ left: -10 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke={`${BRAND.silver}26`}/>
+              <XAxis dataKey="source" tick={{ fontSize: 10 }} tickFormatter={v => v?.replace('_',' ')}/>
+              <YAxis tick={{ fontSize: 11 }}/>
               <Tooltip/>
-            </PieChart>
+              <Legend/>
+              <Bar dataKey="count" name="Leads" fill={BRAND.electricBlue} radius={[3,3,0,0]}/>
+              <Bar dataKey="conversions" name="Admission Paid" fill={BRAND.gold} radius={[3,3,0,0]}/>
+            </BarChart>
           </ResponsiveContainer>
         </Section>
       </div>
@@ -166,7 +168,7 @@ export default function MarketingDashboard() {
           {social.length === 0 ? (
             <div style={{ textAlign: 'center', padding: 40, color: BRAND.silver, fontSize: 14 }}>
               <Instagram size={32} style={{ marginBottom: 8, opacity: 0.4 }}/>
-              <div>Connect Puffer or add manual data</div>
+              <div>Connect Buffer/Puffer or add manual data</div>
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
