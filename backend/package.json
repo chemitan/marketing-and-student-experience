@@ -8,7 +8,8 @@
     "dev": "nodemon server.js",
     "db:migrate": "psql \"$DATABASE_URL\" -f ../sql/001_migration.sql && psql \"$DATABASE_URL\" -f ../sql/002_lead_form_reminders.sql && psql \"$DATABASE_URL\" -f ../sql/003_admission_form_document.sql && psql \"$DATABASE_URL\" -f ../sql/004_enrolment_tracking.sql && psql \"$DATABASE_URL\" -f ../sql/005_fix_enrolled_stage_view.sql && psql \"$DATABASE_URL\" -f ../sql/006_interview_and_dead_lead.sql",
     "db:seed": "node seed.js",
-    "test:security": "node scripts/smoke-security.js"
+    "test:security": "node scripts/smoke-security.js",
+    "test:marketing": "node scripts/smoke-marketing.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.110.2",

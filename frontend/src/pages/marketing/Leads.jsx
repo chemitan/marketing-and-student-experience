@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Plus, Search, Phone, Mail, Clock, X, ChevronDown, ChevronRight } from 'lucide-react';
+import { Plus, Search, Phone, Mail, Clock, X, ChevronDown, ChevronRight, MessageCircle, AlertTriangle } from 'lucide-react';
 import api from '../../utils/api';
 import Layout from '../../components/shared/Layout';
 import { Modal, Badge, Btn, Field, Input, Select, Textarea, PageHeader, Empty, Spinner } from '../../components/shared/UI';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '../../store/authStore';
 import { BRAND } from '../../theme';
+import { telHref, whatsappHref, isFollowUpOverdue } from '../../utils/phone';
 
 const STAGES = [
   { key: 'interested_lead', label: 'Interested Leads', color: '#3498db' },
@@ -31,8 +32,9 @@ function ScoreDot({ score }) {
 
 function LeadCard({ lead, onClick }) {
   const daysSince = Math.floor((Date.now() - new Date(lead.updated_at)) / 86400000);
+  const overdue = isFollowUpOverdue(lead);
   return (
-    <div onClick={() => onClick(lead)} style={{ background: 'white', borderRadius: 10, padding: '12px 14px', marginBottom: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.07)', cursor: 'pointer', borderLeft: lead.sibling_flag ? `3px solid ${BRAND.gold}` : '3px solid transparent', transition: 'box-shadow 0.15s' }}
+    <div onClick={() => onClick(lead)} style={{ background: 'white', borderRadius: 10, padding: '12px 14px', marginBottom: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.07)', cursor: 'pointer', borderLeft: overdue ? '3px solid #e74c3c' : lead.sibling_flag ? `3px solid ${BRAND.gold}` : '3px solid transparent', transition: 'box-shadow 0.15s' }}
       onMouseEnter={e => e.currentTarget.style.boxShadow = '0 4px 12px rgba(0,0,0,0.12)'}
       onMouseLeave={e => e.currentTarget.style.boxShadow = '0 1px 3px rgba(0,0,0,0.07)'}
     >
@@ -41,6 +43,11 @@ function LeadCard({ lead, onClick }) {
         <ScoreDot score={lead.lead_score || 0} />
       </div>
       {lead.child_name && <div style={{ fontSize: 12, color: BRAND.silver, marginBottom: 4 }}>{lead.child_name} · {lead.interested_class || '—'}</div>}
+      {overdue && (
+        <div style={{ fontSize: 10, color: '#dc2626', fontWeight: 700, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
+          <AlertTriangle size={10}/> Needs follow-up
+        </div>
+      )}
       {lead.interview_outcome === 'passed' && <span style={{ fontSize: 10, color: '#16a34a', fontWeight: 700 }}>✔ Interview Passed</span>}
       {lead.interview_outcome === 'failed' && <span style={{ fontSize: 10, color: '#dc2626', fontWeight: 700 }}>✘ Interview Failed</span>}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
@@ -65,12 +72,16 @@ export default function Leads() {
   const [addOpen, setAddOpen]   = useState(false);
   const [declined, setDeclined] = useState([]);
   const [showDeclined, setShowDeclined] = useState(false);
+  const [needsFollowUpOnly, setNeedsFollowUpOnly] = useState(false);
   const [campuses, setCampuses] = useState([]);
   const [campaigns, setCampaigns] = useState([]);
   const [newLead, setNewLead]   = useState({ parent_name:'', parent_phone:'', parent_email:'', whatsapp_number:'', child_name:'', child_age:'', interested_class:'', source:'walk_in', campaign_id:'', campus_id:'', boarding_day:'day', notes:'' });
   const [admissionForm, setAdmissionForm] = useState(null);
   const [formModalOpen, setFormModalOpen] = useState(false);
   const [uploadingForm, setUploadingForm] = useState(false);
+  const [declineReason, setDeclineReason] = useState('');
+  const [declineOpen, setDeclineOpen] = useState(false);
+  const [declineTargetId, setDeclineTargetId] = useState(null);
 
   useEffect(() => { fetchAll(); fetchAdmissionForm(); }, []);
 
@@ -82,10 +93,12 @@ export default function Leads() {
         api.get('/marketing/campaigns'),
       ]);
       const all = leadsRes.data.data || [];
-      setLeads(all.filter(l => !['declined','lapsed'].includes(l.computed_stage)));
+      const active = all.filter(l => !['declined','lapsed'].includes(l.computed_stage));
+      setLeads(active);
       setDeclined(all.filter(l => ['declined','lapsed'].includes(l.computed_stage)));
       setCampuses(campRes.data);
       setCampaigns(campRes2.data);
+      setSelected(prev => (prev ? active.find(l => l.id === prev.id) || null : null));
     } catch { toast.error('Failed to load leads.'); }
     finally { setLoading(false); }
   }
@@ -109,9 +122,25 @@ export default function Leads() {
 
   async function saveLead(e) {
     e.preventDefault();
+    if (!newLead.parent_name.trim()) {
+      toast.error('Parent name is required.');
+      return;
+    }
+    if (!newLead.parent_phone.trim()) {
+      toast.error('Parent phone is required — we cannot convert without a way to reach them.');
+      return;
+    }
+    if (!user?.campusId && !newLead.campus_id) {
+      toast.error('Select a campus for this lead.');
+      return;
+    }
     try {
-      await api.post('/marketing/leads', newLead);
-      toast.success('Lead added.');
+      await api.post('/marketing/leads', {
+        ...newLead,
+        child_age: newLead.child_age === '' ? null : newLead.child_age,
+        campaign_id: newLead.campaign_id || null,
+      });
+      toast.success('Lead added — book a campus tour while interest is hot.');
       setAddOpen(false);
       setNewLead({ parent_name:'', parent_phone:'', parent_email:'', whatsapp_number:'', child_name:'', child_age:'', interested_class:'', source:'walk_in', campaign_id:'', campus_id:'', boarding_day:'day', notes:'' });
       fetchAll();
@@ -119,13 +148,35 @@ export default function Leads() {
   }
 
   async function updateLead(id, data) {
-    try { await api.patch(`/marketing/leads/${id}`, data); fetchAll(); }
+    try {
+      await api.patch(`/marketing/leads/${id}`, data);
+      toast.success('Lead updated.');
+      fetchAll();
+    }
     catch { toast.error('Update failed.'); }
   }
 
-  async function declineLead(id) {
-    try { await api.patch(`/marketing/leads/${id}/status`, { status: 'declined' }); fetchAll(); }
-    catch { toast.error('Update failed.'); }
+  function openDecline(id) {
+    setDeclineTargetId(id);
+    setDeclineReason('');
+    setDeclineOpen(true);
+  }
+
+  async function confirmDecline() {
+    if (!declineReason.trim()) {
+      toast.error('Add a short reason — it helps coaching and campaign insight.');
+      return;
+    }
+    try {
+      await api.patch(`/marketing/leads/${declineTargetId}/status`, {
+        status: 'declined',
+        reason: declineReason.trim(),
+      });
+      toast.success('Lead marked declined.');
+      setDeclineOpen(false);
+      setSelected(null);
+      fetchAll();
+    } catch { toast.error('Update failed.'); }
   }
 
   async function bookTour(lead, tour_date, tour_time) {
@@ -187,7 +238,13 @@ export default function Leads() {
     } catch (err) { toast.error(err.response?.data?.error || 'Failed to record payment.'); }
   }
 
-  const filtered = search ? leads.filter(l => [l.parent_name, l.child_name, l.parent_phone].some(v => v?.toLowerCase().includes(search.toLowerCase()))) : leads;
+  const filtered = leads.filter(l => {
+    if (needsFollowUpOnly && !isFollowUpOverdue(l)) return false;
+    if (!search) return true;
+    const q = search.toLowerCase();
+    return [l.parent_name, l.child_name, l.parent_phone].some(v => v?.toLowerCase().includes(q));
+  });
+  const overdueCount = leads.filter(isFollowUpOverdue).length;
 
   if (loading) return <Layout module="marketing"><Spinner /></Layout>;
 
@@ -195,20 +252,35 @@ export default function Leads() {
     <Layout module="marketing">
       <PageHeader
         title="Leads Funnel"
-        sub={`${leads.length} active leads`}
+        sub={`${leads.length} active · ${overdueCount} need follow-up`}
         action={
-          <div style={{ display: 'flex', gap: 10 }}>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
             <div style={{ position: 'relative' }}>
               <Search size={15} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: BRAND.silver }}/>
               <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search leads…"
                 style={{ padding: '8px 12px 8px 32px', border: `1.5px solid ${BRAND.silver}40`, borderRadius: 7, fontSize: 13, width: 200 }}/>
             </div>
+            <Btn
+              variant={needsFollowUpOnly ? 'primary' : 'secondary'}
+              onClick={() => setNeedsFollowUpOnly(v => !v)}
+            >
+              <AlertTriangle size={15}/>
+              {needsFollowUpOnly ? 'Showing overdue' : `Needs follow-up (${overdueCount})`}
+            </Btn>
             <Btn variant="secondary" onClick={() => setFormModalOpen(true)}>📄 Admission Form</Btn>
             <Btn onClick={() => setAddOpen(true)}><Plus size={15}/>Add Lead</Btn>
           </div>
         }
       />
 
+      {overdueCount > 0 && !needsFollowUpOnly && (
+        <div style={{ marginBottom: 16, padding: '12px 16px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div style={{ fontSize: 13, color: '#991b1b' }}>
+            <strong>{overdueCount}</strong> parent{overdueCount === 1 ? '' : 's'} waiting — every day without a call costs enrolment.
+          </div>
+          <Btn small variant="danger" onClick={() => setNeedsFollowUpOnly(true)}>Review now</Btn>
+        </div>
+      )}
       {/* Kanban board */}
       <div style={{ display: 'grid', gridTemplateColumns: `repeat(${STAGES.length}, 1fr)`, gap: 12, overflowX: 'auto' }}>
         {STAGES.map(stage => {
@@ -280,7 +352,7 @@ export default function Leads() {
         <form onSubmit={saveLead}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <Field label="Parent Name" required><Input value={newLead.parent_name} onChange={e => setNewLead(f=>({...f,parent_name:e.target.value}))} required /></Field>
-            <Field label="Phone Number"><Input value={newLead.parent_phone} onChange={e => setNewLead(f=>({...f,parent_phone:e.target.value}))} /></Field>
+            <Field label="Phone Number" required hint="Required — primary way to convert"><Input value={newLead.parent_phone} onChange={e => setNewLead(f=>({...f,parent_phone:e.target.value}))} placeholder="07XX XXX XXX" required /></Field>
             <Field label="Email"><Input type="email" value={newLead.parent_email} onChange={e => setNewLead(f=>({...f,parent_email:e.target.value}))} /></Field>
             <Field label="WhatsApp Number"><Input value={newLead.whatsapp_number} onChange={e => setNewLead(f=>({...f,whatsapp_number:e.target.value}))} /></Field>
             <Field label="Child Name"><Input value={newLead.child_name} onChange={e => setNewLead(f=>({...f,child_name:e.target.value}))} /></Field>
@@ -320,8 +392,22 @@ export default function Leads() {
         </form>
       </Modal>
 
+      {/* Decline reason */}
+      <Modal open={declineOpen} onClose={() => setDeclineOpen(false)} title="Mark lead declined" width={480}>
+        <p style={{ fontSize: 13, color: BRAND.silver, marginBottom: 12 }}>
+          Capture why the family dropped out — fees, distance, chose another school, timing, etc.
+        </p>
+        <Field label="Reason" required>
+          <Textarea value={declineReason} onChange={e => setDeclineReason(e.target.value)} rows={3} placeholder="e.g. Chose a school closer to home" />
+        </Field>
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 12 }}>
+          <Btn variant="secondary" onClick={() => setDeclineOpen(false)}>Cancel</Btn>
+          <Btn variant="danger" onClick={confirmDecline}>Confirm declined</Btn>
+        </div>
+      </Modal>
+
       {/* Lead Detail Drawer */}
-      <LeadDrawer lead={selected} campuses={campuses} isGlobal={!user?.campusId} onClose={() => setSelected(null)} onUpdate={updateLead} onDecline={declineLead} onBookTour={bookTour} onBookInterview={bookInterview} onInterviewOutcome={interviewOutcome} onSendFormLink={sendFormLink} onMarkEnrolled={markEnrolled} onRecordPayment={recordPayment} />
+      <LeadDrawer lead={selected} campuses={campuses} isGlobal={!user?.campusId} onClose={() => setSelected(null)} onUpdate={updateLead} onDecline={openDecline} onBookTour={bookTour} onBookInterview={bookInterview} onInterviewOutcome={interviewOutcome} onSendFormLink={sendFormLink} onMarkEnrolled={markEnrolled} onRecordPayment={recordPayment} />
     </Layout>
   );
 }
@@ -382,8 +468,25 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
           {/* Contact */}
           <div style={{ marginBottom: 20 }}>
             <div style={{ fontSize: 11, fontWeight: 700, color: BRAND.silver, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 10 }}>Contact</div>
-            {lead.parent_phone && <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6, fontSize: 13, color: BRAND.black }}><Phone size={13} color={BRAND.silver}/>{lead.parent_phone}</div>}
-            {lead.parent_email && <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6, fontSize: 13, color: BRAND.black }}><Mail size={13} color={BRAND.silver}/>{lead.parent_email}</div>}
+            {lead.parent_phone && (
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+                <a href={telHref(lead.parent_phone)} onClick={e => e.stopPropagation()} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: BRAND.electricBlue, fontWeight: 600, textDecoration: 'none' }}>
+                  <Phone size={13}/>{lead.parent_phone}
+                </a>
+                {(whatsappHref(lead.whatsapp_number || lead.parent_phone, `Habari ${lead.parent_name?.split(' ')[0] || ''}, this is Silverleaf Academy regarding ${lead.child_name || 'your child'}'s admission.`) ) && (
+                  <a
+                    href={whatsappHref(lead.whatsapp_number || lead.parent_phone, `Habari ${lead.parent_name?.split(' ')[0] || ''}, this is Silverleaf Academy regarding ${lead.child_name || 'your child'}'s admission.`)}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={e => e.stopPropagation()}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 700, color: '#16a34a', background: '#f0fdf4', padding: '4px 10px', borderRadius: 20, textDecoration: 'none' }}
+                  >
+                    <MessageCircle size={12}/> WhatsApp
+                  </a>
+                )}
+              </div>
+            )}
+            {lead.parent_email && <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6, fontSize: 13, color: BRAND.black }}><Mail size={13} color={BRAND.silver}/><a href={`mailto:${lead.parent_email}`} style={{ color: BRAND.electricBlue, textDecoration: 'none' }}>{lead.parent_email}</a></div>}
             {lead.sibling_flag && <div style={{ marginTop: 6, fontSize: 12, background: `${BRAND.gold}26`, color: BRAND.gold, padding: '4px 10px', borderRadius: 20, display: 'inline-block', fontWeight: 600 }}>⭐ Sibling / Returning Family</div>}
           </div>
 
@@ -421,7 +524,7 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
           {/* Stage actions */}
           {!['admission_paid', 'declined', 'lapsed', 'dead_lead'].includes(lead.computed_stage) && (
             <div style={{ marginBottom: 20 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: BRAND.silver, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 8 }}>Move Stage</div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: BRAND.silver, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 8 }}>Next step to enrol</div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {lead.computed_stage !== 'enrolled' && !lead.has_tour && (
                   tourOpen ? (
@@ -508,7 +611,7 @@ function LeadDrawer({ lead, campuses, isGlobal, onClose, onUpdate, onDecline, on
 
           <div style={{ display: 'flex', gap: 8 }}>
             <Btn onClick={() => { onUpdate(lead.id, { notes, follow_up_date: followUp || null }); onClose(); }}>Save Changes</Btn>
-            <Btn variant="danger" small onClick={() => { onDecline(lead.id); onClose(); }}>Mark Declined</Btn>
+            <Btn variant="danger" small onClick={() => onDecline(lead.id)}>Mark Declined</Btn>
           </div>
         </div>
       </div>

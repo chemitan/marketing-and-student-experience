@@ -101,7 +101,11 @@ export default function MarketingDashboard() {
           <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700, color: BRAND.black }}>Marketing Dashboard</h1>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: BRAND.silver }}>Leads, campaigns and performance overview</p>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <button onClick={() => navigate('/marketing/leads')} style={{
+            padding: '8px 14px', borderRadius: 8, border: 'none', cursor: 'pointer', fontSize: 13, fontWeight: 700,
+            background: BRAND.gold, color: BRAND.black,
+          }}>Add / work leads</button>
           {PERIODS.map(p => (
             <button key={p} onClick={() => setPeriod(p)} style={{
               padding: '6px 14px', borderRadius: 20, border: 'none', cursor: 'pointer', fontSize: 13, fontWeight: 500,

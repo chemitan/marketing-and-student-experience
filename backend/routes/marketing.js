@@ -307,6 +307,14 @@ router.post('/leads', requireRole(...MARKETING_ROLES), async (req, res) => {
 
   const campusId = req.scope.isGlobal ? campus_id : req.scope.campusId;
   if (!campusId) return res.status(400).json({ error: 'Campus is required.' });
+  if (!parent_name?.trim()) return res.status(400).json({ error: 'Parent name is required.' });
+  if (!parent_phone?.trim()) {
+    return res.status(400).json({ error: 'Parent phone is required — we cannot follow up without it.' });
+  }
+  const phoneDigits = String(parent_phone).replace(/\D/g, '');
+  if (phoneDigits.length < 9) {
+    return res.status(400).json({ error: 'Enter a valid phone number (at least 9 digits).' });
+  }
 
   try {
     const siblingCheck = await db.query(
